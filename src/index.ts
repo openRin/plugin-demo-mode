@@ -1,7 +1,7 @@
-import { type RinFeatureModulePlugin, Router } from "@openrin/contracts";
+import { type RinD1Database, type RinFeatureModulePlugin, Router } from "@openrin/contracts";
 import { getDemoCredentials } from "./config.ts";
 import { demoApiMiddleware } from "./guard.ts";
-import { ensureDemoSeeded, resetDemoDatabase } from "./seed.ts";
+import { resetDemoDatabase, seedDemoIfUninitialized } from "./seed.ts";
 
 const plugin: RinFeatureModulePlugin = {
   id: "demo-mode",
@@ -21,19 +21,23 @@ const plugin: RinFeatureModulePlugin = {
         resetInterval: creds.resetInterval,
       });
     });
+
+    app.post("/seed", async (c) => {
+      const env = (c.env ?? {}) as Record<string, unknown>;
+      const db = env.DB as RinD1Database | undefined;
+      if (!db) {
+        return c.json({ error: { code: "INTERNAL_ERROR", message: "Missing DB binding" } }, 500);
+      }
+      const res = await seedDemoIfUninitialized(db, env);
+      return c.json(res, res.seeded ? 201 : 200);
+    });
     return app;
   },
 
   apiMiddleware: demoApiMiddleware,
 
-  async onBootstrap({ db, env }) {
-    const mutated = await ensureDemoSeeded(db, env);
-    return { mutated };
-  },
-
   async onScheduled({ db, env }) {
     await resetDemoDatabase(db, env);
-    return { skipDefault: true, invalidated: true };
   },
 };
 

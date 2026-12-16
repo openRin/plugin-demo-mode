@@ -2,7 +2,7 @@ import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
 import type { RinD1Database, RinD1PreparedStatement } from "@openrin/contracts";
 import plugin from "../index.ts";
-import { ensureDemoSeeded, resetDemoDatabase } from "../seed.ts";
+import { resetDemoDatabase, seedDemoIfUninitialized } from "../seed.ts";
 
 const SCHEMA_SQL = `
 CREATE TABLE users (
@@ -152,22 +152,35 @@ function createMockD1(sqlite: Database): RinD1Database {
 }
 
 describe("@openrin/plugin-demo-mode", () => {
-  test("seeds bilingual demo data, resets on schedule, and bumps cache.epoch", async () => {
+  test("seeds idempotently via POST /seed, resets via onScheduled, and bumps cache.epoch", async () => {
     const sqlite = new Database(":memory:");
     sqlite.exec(SCHEMA_SQL);
     const db = createMockD1(sqlite);
 
-    const firstSeed = await ensureDemoSeeded(db, {});
-    expect(firstSeed).toBe(true);
-    expect(await ensureDemoSeeded(db, {})).toBe(false);
+    const routes = plugin.createApiRoutes!();
+    const firstRes = await routes.request("/seed", { method: "POST" }, { DB: db });
+    expect(firstRes.status).toBe(201);
+    expect(await firstRes.json()).toEqual({ seeded: true, cacheEpoch: 1 });
+
+    const secondRes = await routes.request("/seed", { method: "POST" }, { DB: db });
+    expect(secondRes.status).toBe(200);
+    expect(await secondRes.json()).toEqual({ seeded: false });
 
     const postCount = sqlite
       .query("SELECT COUNT(*) AS c FROM entries WHERE type = 'post'")
       .get() as { c: number };
     expect(postCount.c).toBe(4);
 
+    await plugin.onScheduled!({ db, env: {}, controller: {}, ctx: {} });
+    const epochRow = sqlite
+      .query("SELECT value_json FROM site_settings WHERE key = 'cache.epoch'")
+      .get() as { value_json: string };
+    expect(JSON.parse(epochRow.value_json)).toBe(2);
+
+    const directSeed = await seedDemoIfUninitialized(db, {});
+    expect(directSeed).toEqual({ seeded: false });
     const reset = await resetDemoDatabase(db, {});
-    expect(reset.cacheEpoch).toBe(2);
+    expect(reset.cacheEpoch).toBe(3);
   });
 
   test("exposes /info route and blocks sensitive writes in apiMiddleware", async () => {

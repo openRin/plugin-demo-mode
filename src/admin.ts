@@ -1,6 +1,7 @@
-import { RinBadge, RinCard, RinColumn, RinRow } from "@openrin/ui";
-import { Info } from "lucide-vue-next";
-import { defineComponent, h, onMounted, ref } from "vue";
+import { RinBadge, RinButton, RinCard, RinColumn, RinRow } from "@openrin/ui";
+import { Info, LogIn } from "lucide-vue-next";
+import { type App, computed, defineComponent, h, onMounted, type Ref, ref } from "vue";
+import type { Router } from "vue-router";
 
 interface DemoInfoPayload {
   enabled: boolean;
@@ -9,13 +10,23 @@ interface DemoInfoPayload {
   resetInterval: string;
 }
 
+interface AdminPluginContext {
+  app: App;
+  router: Router;
+  locale: Readonly<Ref<string>>;
+  addRootComponent: (component: ReturnType<typeof defineComponent>) => void;
+}
+
 function getDemoCopy(locale: string) {
   const lower = locale.toLowerCase();
   if (lower.startsWith("zh-tw") || lower.startsWith("zh-hk")) {
     return {
       title: "演示模式",
-      desc: "已自動填入演示帳號，站點資料每小時自動重置。",
-      username: "使用者名稱",
+      desc: "站點資料每小時自動重置。",
+      signInBtn: "一鍵登入演示後台",
+      signingIn: "登入中...",
+      loginFailed: "演示登入失敗，請稍後再試。",
+      username: "帳號",
       password: "密碼",
       badge: "演示模式 · 每小時重置",
     };
@@ -23,8 +34,11 @@ function getDemoCopy(locale: string) {
   if (lower.startsWith("zh")) {
     return {
       title: "演示模式",
-      desc: "已自动填入演示账号，站点数据每小时自动重置。",
-      username: "用户名",
+      desc: "站点数据每小时自动重置。",
+      signInBtn: "一键登录演示后台",
+      signingIn: "登录中...",
+      loginFailed: "演示登录失败，请稍后重试。",
+      username: "账号",
       password: "密码",
       badge: "演示模式 · 每小时重置",
     };
@@ -32,7 +46,10 @@ function getDemoCopy(locale: string) {
   if (lower.startsWith("ja")) {
     return {
       title: "デモモード",
-      desc: "デモ用アカウントを入力済みです。データは1時間ごとに自動リセットされます。",
+      desc: "データは1時間ごとに自動リセットされます。",
+      signInBtn: "デモ管理画面へワンクリックログイン",
+      signingIn: "ログイン中...",
+      loginFailed: "デモログインに失敗しました。",
       username: "ユーザー名",
       password: "パスワード",
       badge: "デモ · 毎時リセット",
@@ -40,105 +57,184 @@ function getDemoCopy(locale: string) {
   }
   return {
     title: "Demo Mode",
-    desc: "Pre-filled demo credentials. Data resets automatically every hour.",
-    username: "Username",
-    password: "Password",
+    desc: "Site data resets automatically every hour.",
+    signInBtn: "One-Click Demo Sign In",
+    signingIn: "Signing in...",
+    loginFailed: "Demo sign-in failed. Please retry.",
+    username: "User",
+    password: "Pass",
     badge: "Demo · Hourly reset",
   };
 }
 
-const DemoLoginNotice = defineComponent({
-  name: "DemoLoginNotice",
-  props: {
-    locale: { type: String, default: "zh-CN" },
-  },
-  emits: ["prefill"],
-  setup(props, { emit }) {
-    const info = ref<DemoInfoPayload | null>(null);
+function createDemoOverlay(router: Router, locale: Readonly<Ref<string>>) {
+  return defineComponent({
+    name: "DemoModeOverlay",
+    setup() {
+      const info = ref<DemoInfoPayload | null>(null);
+      const signingIn = ref(false);
+      const errorMsg = ref("");
 
-    onMounted(async () => {
-      try {
-        const res = await fetch("/api/v1/plugins/demo-mode/info", {
-          headers: { Accept: "application/json" },
-        });
-        if (!res.ok) return;
-        const data = (await res.json()) as DemoInfoPayload;
-        if (data?.enabled) {
-          info.value = data;
-          emit("prefill", { username: data.username, password: data.password });
+      const routePath = computed(() => router.currentRoute.value.path);
+      const isLoginRoute = computed(() => routePath.value === "/login");
+      const isAuthRoute = computed(() => routePath.value === "/login" || routePath.value === "/setup");
+
+      onMounted(async () => {
+        try {
+          const res = await fetch("/api/v1/plugins/demo-mode/info", {
+            headers: { Accept: "application/json" },
+          });
+          if (!res.ok) return;
+          const data = (await res.json()) as DemoInfoPayload;
+          if (data?.enabled) {
+            info.value = data;
+          }
+        } catch {
+          // Ignore transient network errors
         }
-      } catch {
-        // Ignore network errors on login notice
+      });
+
+      async function signInDemo() {
+        if (!info.value || signingIn.value) return;
+        signingIn.value = true;
+        errorMsg.value = "";
+        try {
+          const res = await fetch("/api/v1/auth/login", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              username: info.value.username,
+              password: info.value.password,
+              mode: "cookie",
+            }),
+          });
+          if (!res.ok) {
+            errorMsg.value = getDemoCopy(locale.value).loginFailed;
+            return;
+          }
+          window.location.assign("/admin/");
+        } catch {
+          errorMsg.value = getDemoCopy(locale.value).loginFailed;
+        } finally {
+          signingIn.value = false;
+        }
       }
-    });
 
-    return () => {
-      if (!info.value?.enabled) return null;
-      const copy = getDemoCopy(props.locale);
-      return h(
-        RinCard,
-        { variant: "bordered", padding: "sm" },
-        {
-          default: () =>
-            h(
-              RinColumn,
-              { gap: 2 },
-              {
-                default: () => [
-                  h(
-                    RinRow,
-                    { gap: 2, align: "center" },
-                    {
-                      default: () => [
-                        h(Info, { size: 15 }),
-                        h(RinBadge, { tone: "accent" }, { default: () => copy.title }),
-                      ],
-                    },
-                  ),
-                  h(
-                    "p",
-                    { class: "rin-text", "data-size": "xs", "data-tone": "muted" },
-                    copy.desc,
-                  ),
-                  h(
-                    RinRow,
-                    { gap: 2, align: "center", wrap: true },
-                    {
-                      default: () => [
-                        h(
-                          RinBadge,
-                          { tone: "muted" },
-                          { default: () => `${copy.username}: ${info.value!.username}` },
-                        ),
-                        h(
-                          RinBadge,
-                          { tone: "muted" },
-                          { default: () => `${copy.password}: ${info.value!.password}` },
-                        ),
-                      ],
-                    },
-                  ),
-                ],
-              },
-            ),
-        },
-      );
-    };
-  },
-});
+      return () => {
+        if (!info.value?.enabled) return null;
+        const copy = getDemoCopy(locale.value);
 
-const DemoTopbarBadge = defineComponent({
-  name: "DemoTopbarBadge",
-  props: {
-    locale: { type: String, default: "zh-CN" },
-  },
-  setup(props) {
-    return () => h(RinBadge, { tone: "accent" }, { default: () => getDemoCopy(props.locale).badge });
-  },
-});
+        if (isLoginRoute.value) {
+          return h(
+            "div",
+            {
+              style:
+                "position: fixed; left: 50%; bottom: 1.25rem; transform: translateX(-50%); z-index: 40; width: min(360px, calc(100vw - 2rem));",
+            },
+            [
+              h(
+                RinCard,
+                { variant: "elevated", padding: "sm" },
+                {
+                  default: () =>
+                    h(
+                      RinColumn,
+                      { gap: 2 },
+                      {
+                        default: () => [
+                          h(
+                            RinRow,
+                            { gap: 2, align: "center", justify: "between" },
+                            {
+                              default: () => [
+                                h(
+                                  RinRow,
+                                  { gap: 2, align: "center" },
+                                  {
+                                    default: () => [
+                                      h(Info, { size: 15 }),
+                                      h(RinBadge, { tone: "accent" }, { default: () => copy.title }),
+                                    ],
+                                  },
+                                ),
+                                h(
+                                  "span",
+                                  { class: "rin-text", "data-size": "xs", "data-tone": "muted" },
+                                  copy.desc,
+                                ),
+                              ],
+                            },
+                          ),
+                          h(
+                            RinRow,
+                            { gap: 2, align: "center", wrap: true },
+                            {
+                              default: () => [
+                                h(
+                                  RinBadge,
+                                  { tone: "muted" },
+                                  { default: () => `${copy.username}: ${info.value!.username}` },
+                                ),
+                                h(
+                                  RinBadge,
+                                  { tone: "muted" },
+                                  { default: () => `${copy.password}: ${info.value!.password}` },
+                                ),
+                              ],
+                            },
+                          ),
+                          errorMsg.value
+                            ? h(
+                                "p",
+                                { class: "rin-text", "data-size": "xs", "data-tone": "danger" },
+                                errorMsg.value,
+                              )
+                            : null,
+                          h(
+                            RinButton,
+                            {
+                              variant: "primary",
+                              size: "sm",
+                              disabled: signingIn.value,
+                              style: "width: 100%;",
+                              onClick: signInDemo,
+                            },
+                            {
+                              default: () => [
+                                h(LogIn, { size: 14 }),
+                                h("span", signingIn.value ? copy.signingIn : copy.signInBtn),
+                              ],
+                            },
+                          ),
+                        ],
+                      },
+                    ),
+                },
+              ),
+            ],
+          );
+        }
+
+        if (!isAuthRoute.value) {
+          return h(
+            "div",
+            {
+              style:
+                "position: fixed; right: 1rem; bottom: 1rem; z-index: 35; pointer-events: none;",
+            },
+            [h(RinBadge, { tone: "accent" }, { default: () => copy.badge })],
+          );
+        }
+
+        return null;
+      };
+    },
+  });
+}
 
 export default {
   id: "demo-mode",
-  loginNotice: DemoLoginNotice,
-  topbarBadge: DemoTopbarBadge,
+  install(ctx: AdminPluginContext) {
+    ctx.addRootComponent(createDemoOverlay(ctx.router, ctx.locale));
+  },
 };

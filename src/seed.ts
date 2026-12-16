@@ -4,9 +4,6 @@ import { getDemoCredentials } from "./config.ts";
 import { generateOpaqueToken, hashPassword } from "./crypto.ts";
 import { DEMO_ENTRIES, DEMO_FRIENDS, DEMO_MOMENTS, DEMO_SITE_CONFIG } from "./data.ts";
 
-const seededDbs = new WeakSet<RinD1Database>();
-const seedingInFlight = new WeakMap<RinD1Database, Promise<boolean>>();
-
 const RESET_TABLES_IN_ORDER = [
   "entries_fts",
   "comments",
@@ -274,39 +271,20 @@ export async function resetDemoDatabase(
     }
   }
 
-  seededDbs.add(db);
   return { cacheEpoch: nextEpoch };
 }
 
-export async function ensureDemoSeeded(
+export async function seedDemoIfUninitialized(
   db: RinD1Database,
   env: Record<string, unknown>,
-): Promise<boolean> {
-  if (seededDbs.has(db)) {
-    return false;
+): Promise<{ seeded: boolean; cacheEpoch?: number }> {
+  const row = await db
+    .prepare("SELECT value_json FROM site_settings WHERE key = ? LIMIT 1")
+    .bind("site.initialized")
+    .first<{ value_json?: string }>();
+  if (row?.value_json === "true") {
+    return { seeded: false };
   }
-  const existingTask = seedingInFlight.get(db);
-  if (existingTask) {
-    return existingTask;
-  }
-
-  const task = (async () => {
-    try {
-      const row = await db
-        .prepare("SELECT value_json FROM site_settings WHERE key = ? LIMIT 1")
-        .bind("site.initialized")
-        .first<{ value_json?: string }>();
-      if (row?.value_json === "true") {
-        seededDbs.add(db);
-        return false;
-      }
-      await resetDemoDatabase(db, env);
-      return true;
-    } finally {
-      seedingInFlight.delete(db);
-    }
-  })();
-
-  seedingInFlight.set(db, task);
-  return task;
+  const { cacheEpoch } = await resetDemoDatabase(db, env);
+  return { seeded: true, cacheEpoch };
 }
