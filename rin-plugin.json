@@ -1,0 +1,11 @@
+{
+  "id": "demo-mode",
+  "kind": "module",
+  "name": "Demo Mode",
+  "description": "Curated bilingual sandbox with automatic hourly Cron rollback and safety guardrails.",
+  "version": "1.0.0",
+  "author": "openRin",
+  "entry": "src/index.ts",
+  "adminEntry": "src/admin.ts",
+  "defaultEnabled": true
+}
