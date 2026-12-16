@@ -18,7 +18,8 @@
     "@openrin/markdown": "^1.0.1-alpha5",
     "@openrin/ui": "^1.0.1-alpha5",
     "lucide-vue-next": "^1.0.0",
-    "vue": "^3.5.0"
+    "vue": "^3.5.0",
+    "vue-router": "^4.5.0"
   },
   "devDependencies": {
     "@openrin/contracts": "^1.0.1-alpha5",
@@ -27,6 +28,7 @@
     "@types/bun": "latest",
     "lucide-vue-next": "^1.0.0",
     "typescript": "^5.8.3",
-    "vue": "^3.5.13"
+    "vue": "^3.5.13",
+    "vue-router": "^4.5.0"
   }
 }
