@@ -94,6 +94,12 @@ export async function resetDemoDatabase(
     throw new Error("Failed to seed demo admin user");
   }
 
+  const rawThemeOverride =
+    typeof env.RIN_DEMO_THEME === "string" ? env.RIN_DEMO_THEME.trim() : "";
+  const activeThemeId = rawThemeOverride || DEMO_SITE_CONFIG.activeThemeId;
+  const activeThemeSettings =
+    activeThemeId === DEMO_SITE_CONFIG.activeThemeId ? DEMO_SITE_CONFIG.themeSettings : {};
+
   const footerHtml = renderMarkdownEdgeFallback(DEMO_SITE_CONFIG.siteFooterMd).renderedHtml;
   const settingsRows: Array<[string, unknown, number]> = [
     ["site.initialized", true, 1],
@@ -103,8 +109,8 @@ export async function resetDemoDatabase(
     ["site.favicon", DEMO_SITE_CONFIG.siteFavicon, 1],
     ["site.footer", { footerMd: DEMO_SITE_CONFIG.siteFooterMd, footerHtml }, 1],
     ["site.page_size", 10, 1],
-    ["theme.active", DEMO_SITE_CONFIG.activeThemeId, 1],
-    [`theme.settings.${DEMO_SITE_CONFIG.activeThemeId}`, DEMO_SITE_CONFIG.themeSettings, 1],
+    ["theme.active", activeThemeId, 1],
+    [`theme.settings.${activeThemeId}`, activeThemeSettings, 1],
     ["i18n.config", DEMO_SITE_CONFIG.i18n, 1],
     ["modules.states", defaultModulesState(), 1],
     ["cache.epoch", nextEpoch, 1],

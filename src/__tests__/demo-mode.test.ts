@@ -171,6 +171,17 @@ describe("@openrin/plugin-demo-mode", () => {
       .get() as { c: number };
     expect(postCount.c).toBe(4);
 
+    const activeThemeRow = sqlite
+      .query("SELECT value_json FROM site_settings WHERE key = 'theme.active'")
+      .get() as { value_json: string };
+    expect(JSON.parse(activeThemeRow.value_json)).toBe("shiue");
+    const themeSettingsRow = sqlite
+      .query("SELECT value_json FROM site_settings WHERE key = 'theme.settings.shiue'")
+      .get() as { value_json: string };
+    expect((JSON.parse(themeSettingsRow.value_json) as { accentColor?: string }).accentColor).toBe(
+      "#d61c59",
+    );
+
     await plugin.onScheduled!({ db, env: {}, controller: {}, ctx: {} });
     const epochRow = sqlite
       .query("SELECT value_json FROM site_settings WHERE key = 'cache.epoch'")
