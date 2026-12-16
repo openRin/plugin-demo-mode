@@ -1,20 +1,14 @@
+import type { AdminPluginDefinition } from "@openrin/plugin-kernel/admin";
 import { RinBadge, RinButton, RinCard, RinColumn, RinRow } from "@openrin/ui";
 import { Info, LogIn } from "lucide-vue-next";
-import { type App, computed, defineComponent, h, onMounted, type Ref, ref } from "vue";
-import type { Router } from "vue-router";
+import { computed, defineComponent, h, onMounted, ref } from "vue";
+import { useRouter } from "vue-router";
 
 interface DemoInfoPayload {
   enabled: boolean;
   username: string;
   password: string;
   resetInterval: string;
-}
-
-interface AdminPluginContext {
-  app: App;
-  router: Router;
-  locale: Readonly<Ref<string>>;
-  addRootComponent: (component: ReturnType<typeof defineComponent>) => void;
 }
 
 function getDemoCopy(locale: string) {
@@ -67,10 +61,11 @@ function getDemoCopy(locale: string) {
   };
 }
 
-function createDemoOverlay(router: Router, locale: Readonly<Ref<string>>) {
+function createDemoOverlay(locale: { readonly value: string }) {
   return defineComponent({
     name: "DemoModeOverlay",
     setup() {
+      const router = useRouter();
       const info = ref<DemoInfoPayload | null>(null);
       const signingIn = ref(false);
       const errorMsg = ref("");
@@ -232,9 +227,18 @@ function createDemoOverlay(router: Router, locale: Readonly<Ref<string>>) {
   });
 }
 
-export default {
+const plugin: AdminPluginDefinition = {
   id: "demo-mode",
-  install(ctx: AdminPluginContext) {
-    ctx.addRootComponent(createDemoOverlay(ctx.router, ctx.locale));
+  inject: ["admin"],
+  apply(ctx) {
+    const admin = ctx.require("admin");
+    ctx.onDispose(
+      admin.addSlot("root:overlay", {
+        id: "demo-mode:overlay",
+        component: createDemoOverlay(admin.locale),
+      }),
+    );
   },
 };
+
+export default plugin;

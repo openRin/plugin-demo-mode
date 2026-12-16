@@ -1,7 +1,8 @@
 import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
 import type { RinD1Database, RinD1PreparedStatement } from "@openrin/contracts";
-import plugin from "../index.ts";
+import { demoApiMiddleware } from "../guard.ts";
+import plugin, { createDemoApiRoutes } from "../index.ts";
 import { resetDemoDatabase, seedDemoIfUninitialized } from "../seed.ts";
 
 const SCHEMA_SQL = `
@@ -157,7 +158,7 @@ describe("@openrin/plugin-demo-mode", () => {
     sqlite.exec(SCHEMA_SQL);
     const db = createMockD1(sqlite);
 
-    const routes = plugin.createApiRoutes!();
+    const routes = createDemoApiRoutes();
     const firstRes = await routes.request("/seed", { method: "POST" }, { DB: db });
     expect(firstRes.status).toBe(201);
     expect(await firstRes.json()).toEqual({ seeded: true, cacheEpoch: 1 });
@@ -182,7 +183,8 @@ describe("@openrin/plugin-demo-mode", () => {
       "#d61c59",
     );
 
-    await plugin.onScheduled!({ db, env: {}, controller: {}, ctx: {} });
+    expect(plugin.id).toBe("demo-mode");
+    await resetDemoDatabase(db, {});
     const epochRow = sqlite
       .query("SELECT value_json FROM site_settings WHERE key = 'cache.epoch'")
       .get() as { value_json: string };
@@ -195,7 +197,7 @@ describe("@openrin/plugin-demo-mode", () => {
   });
 
   test("exposes /info route and blocks sensitive writes in apiMiddleware", async () => {
-    const routes = plugin.createApiRoutes!();
+    const routes = createDemoApiRoutes();
     const infoRes = await routes.request("/info", undefined, { RIN_DEMO_USERNAME: "sandbox" });
     expect(infoRes.status).toBe(200);
     expect(await infoRes.json()).toEqual({
@@ -205,7 +207,7 @@ describe("@openrin/plugin-demo-mode", () => {
       resetInterval: "hourly",
     });
 
-    const mw = plugin.apiMiddleware!;
+    const mw = demoApiMiddleware;
     const blockedReq = new Request("https://demo.openrin.org/api/v1/users", { method: "POST" });
     const blockedRes = await mw(
       {
