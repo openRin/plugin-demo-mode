@@ -24,8 +24,6 @@ export interface CreateDemoApiRoutesOptions {
   getInternalFetch?: () => DemoInternalFetch | null;
 }
 
-const VARIANT_PRESETS = ["sm", "md", "lg"] as const;
-
 async function sha256Hex(bytes: ArrayBuffer): Promise<string> {
   const digest = await crypto.subtle.digest("SHA-256", bytes);
   return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
@@ -99,9 +97,19 @@ export function createDemoApiRoutes(options: CreateDemoApiRoutesOptions = {}) {
       );
     }
 
+    let rawBody: ArrayBuffer;
     let formData: FormData;
+    let contentType: string | null = null;
     try {
+      const reqClone = c.req.raw.clone();
       formData = await c.req.raw.formData();
+      rawBody = await reqClone.arrayBuffer();
+      contentType = reqClone.headers.get("Content-Type") ?? c.req.header("Content-Type") ?? null;
+      if (!contentType) {
+        const head = new TextDecoder().decode(rawBody.slice(0, 128));
+        const boundary = head.match(/^--([^\r\n]+)/)?.[1];
+        if (boundary) contentType = `multipart/form-data; boundary=${boundary}`;
+      }
     } catch {
       return c.json({ error: { code: "VALIDATION_ERROR", message: "Invalid multipart body" } }, 400);
     }
@@ -121,24 +129,10 @@ export function createDemoApiRoutes(options: CreateDemoApiRoutesOptions = {}) {
       return c.json({ error: { code: "VALIDATION_ERROR", message: "SHA-256 mismatch" } }, 400);
     }
 
-    const forwardForm = new FormData();
-    forwardForm.append("file", file, file.name);
-    forwardForm.append("width", String(spec.width));
-    forwardForm.append("height", String(spec.height));
-    for (const preset of VARIANT_PRESETS) {
-      const vFile = formData.get(`variant_${preset}`);
-      if (vFile instanceof File && vFile.size > 0) {
-        forwardForm.append(`variant_${preset}`, vFile, vFile.name);
-        const w = formData.get(`variant_${preset}_w`);
-        const h = formData.get(`variant_${preset}_h`);
-        if (typeof w === "string" && w) forwardForm.append(`variant_${preset}_w`, w);
-        if (typeof h === "string" && h) forwardForm.append(`variant_${preset}_h`, h);
-      }
-    }
-
     const headers = new Headers();
     const authHeader = c.req.header("Authorization");
     const cookieHeader = c.req.header("Cookie");
+    if (contentType) headers.set("Content-Type", contentType);
     if (authHeader) headers.set("Authorization", authHeader);
     if (cookieHeader) headers.set("Cookie", cookieHeader);
 
@@ -146,7 +140,7 @@ export function createDemoApiRoutes(options: CreateDemoApiRoutesOptions = {}) {
     const uploadReq = new Request(targetUrl, {
       method: "POST",
       headers,
-      body: forwardForm,
+      body: rawBody,
     });
     allowInternalDemoRequest(uploadReq);
 
