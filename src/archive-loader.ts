@@ -1,4 +1,4 @@
-import seedArchiveJson from "./generated/seed-archive.json" with { type: "json" };
+import seedMediaSpecsJson from "./generated/seed-media-specs.json" with { type: "json" };
 
 export interface SeedImageSpec {
   archivePath: string;
@@ -7,6 +7,12 @@ export interface SeedImageSpec {
   sizeBytes: number;
   width: number;
   height: number;
+}
+
+export interface SeedMediaSpecsData {
+  version: string;
+  generatedAt: string;
+  images: Record<string, SeedImageSpec>;
 }
 
 export interface PrecompiledMarkdown {
@@ -33,7 +39,6 @@ export interface DemoFeedSeed {
   slug: string;
   title: string;
   summary: string;
-  content: string;
   status: "published" | "draft" | "archived";
   listed: boolean;
   pinned: boolean;
@@ -119,7 +124,8 @@ export interface SeedArchiveData {
   images: Record<string, SeedImageSpec>;
 }
 
-const seedArchive = seedArchiveJson as SeedArchiveData;
+const seedMediaSpecs = seedMediaSpecsJson as SeedMediaSpecsData;
+let cachedSeedArchive: SeedArchiveData | null = null;
 
 export function resolveRelativeArchivePath(baseDir: string, ref: string | null | undefined): string | null {
   if (!ref) return null;
@@ -149,10 +155,17 @@ export function rewriteMarkdownImageRefs(
   return next;
 }
 
-export function getDemoSeedArchive(): SeedArchiveData {
-  return seedArchive;
+export function getDemoMediaSpecs(): SeedMediaSpecsData {
+  return seedMediaSpecs;
 }
 
-export function getDemoSeedData(): SeedArchiveData {
-  return seedArchive;
+export function getDemoSeedArchive(): SeedMediaSpecsData {
+  return seedMediaSpecs;
+}
+
+export async function loadDemoSeedData(): Promise<SeedArchiveData> {
+  if (cachedSeedArchive) return cachedSeedArchive;
+  const mod = await import("./generated/seed-archive.json", { with: { type: "json" } });
+  cachedSeedArchive = (mod.default ?? mod) as SeedArchiveData;
+  return cachedSeedArchive;
 }

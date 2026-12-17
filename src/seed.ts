@@ -10,7 +10,7 @@ import {
   DEMO_SITE_CONFIG,
   type DemoCommentSeed,
   type DemoMediaManifestEntry,
-  getDemoSeedData,
+  loadDemoSeedData,
   resolveRelativeArchivePath,
   rewriteMarkdownImageRefs,
 } from "./data.ts";
@@ -218,7 +218,7 @@ export async function resetDemoDatabase(
   const { prevEpoch, mediaManifest } = preloaded ?? (await readInitialStateForReset(db));
   const nextEpoch = Math.max(1, prevEpoch + 1);
   const nowIso = new Date().toISOString();
-  const seedData = getDemoSeedData();
+  const seedData = await loadDemoSeedData();
   const passwordHash = await getCachedPasswordHash(creds.password, seedData.defaultPasswordHash);
   const rawJwtSecret = typeof env.JWT_SECRET === "string" ? env.JWT_SECRET : "";
   const signingSecret = rawJwtSecret.length >= 16 ? rawJwtSecret : generateOpaqueToken(32);
@@ -619,7 +619,7 @@ export async function seedDemoIfUninitialized(
   db: RinD1Database,
   env: Record<string, unknown>,
 ): Promise<{ seeded: boolean; cacheEpoch?: number }> {
-  const seedData = getDemoSeedData();
+  const seedData = await loadDemoSeedData();
   let initialized = false;
   let storedFingerprint = "";
   let prevEpoch = 0;

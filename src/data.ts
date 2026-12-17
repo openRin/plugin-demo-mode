@@ -8,12 +8,14 @@ export {
   type DemoMediaVariantRecord,
   type DemoMomentSeed,
   type DemoTranslationSeed,
+  getDemoMediaSpecs,
   getDemoSeedArchive,
-  getDemoSeedData,
+  loadDemoSeedData,
   resolveRelativeArchivePath,
   rewriteMarkdownImageRefs,
   type SeedArchiveData,
   type SeedImageSpec,
+  type SeedMediaSpecsData,
 } from "./archive-loader.ts";
 
 export const DEMO_SITE_CONFIG = {

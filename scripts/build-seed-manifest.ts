@@ -38,7 +38,6 @@ export interface PrebuiltFeedSeed {
   slug: string;
   title: string;
   summary: string;
-  content: string;
   status: "published" | "draft" | "archived";
   listed: boolean;
   pinned: boolean;
@@ -353,7 +352,6 @@ export async function buildSeedManifest(
       slug,
       title: translations[0]?.title ?? slug,
       summary: translations[0]?.summary ?? "",
-      content: translations[0]?.content ?? "",
       status,
       listed: typeof d.listed === "boolean" ? d.listed : true,
       pinned: typeof d.pinned === "boolean" ? d.pinned : false,
@@ -427,11 +425,18 @@ export async function buildSeedManifest(
 
 if (import.meta.main) {
   const rootDir = join(import.meta.dir, "..");
-  const outPath = join(rootDir, "src", "generated", "seed-archive.json");
-  mkdirSync(join(rootDir, "src", "generated"), { recursive: true });
+  const genDir = join(rootDir, "src", "generated");
+  const outPath = join(genDir, "seed-archive.json");
+  const mediaSpecsPath = join(genDir, "seed-media-specs.json");
+  mkdirSync(genDir, { recursive: true });
   const manifest = await buildSeedManifest(rootDir);
   writeFileSync(outPath, `${JSON.stringify(manifest)}\n`, "utf8");
+  writeFileSync(
+    mediaSpecsPath,
+    `${JSON.stringify({ version: manifest.version, generatedAt: manifest.generatedAt, images: manifest.images })}\n`,
+    "utf8",
+  );
   console.log(
-    `Built ${outPath}: ${manifest.posts.length} posts, ${manifest.pages.length} pages, ${manifest.moments.length} moments, ${Object.keys(manifest.images).length} images.`,
+    `Built ${outPath} & ${mediaSpecsPath}: ${manifest.posts.length} posts, ${manifest.pages.length} pages, ${manifest.moments.length} moments, ${Object.keys(manifest.images).length} images.`,
   );
 }
