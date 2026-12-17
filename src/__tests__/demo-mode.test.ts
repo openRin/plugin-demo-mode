@@ -151,15 +151,34 @@ CREATE TABLE site_settings (
 CREATE VIRTUAL TABLE entries_fts USING fts5(entry_id UNINDEXED, locale UNINDEXED, title, summary, plain_text);
 `;
 
-function createMockD1(sqlite: Database): RinD1Database {
+function createMockD1(sqlite: Database): RinD1Database & { subrequests: number } {
+  let inBatch = false;
+  const db: RinD1Database & { subrequests: number } = {
+    subrequests: 0,
+    prepare: (q) => makeStmt(q),
+    async batch(stmts) {
+      db.subrequests += 1;
+      inBatch = true;
+      try {
+        const res = [];
+        for (const s of stmts) res.push(await s.all());
+        return res as never;
+      } finally {
+        inBatch = false;
+      }
+    },
+  };
+
   const makeStmt = (sql: string, bound: unknown[] = []): RinD1PreparedStatement => ({
     bind(...values: unknown[]) {
       return makeStmt(sql, values);
     },
     async first<T = Record<string, unknown>>() {
+      if (!inBatch) db.subrequests += 1;
       return (sqlite.prepare(sql).get(...(bound as [])) as T | null) ?? null;
     },
     async all<T = Record<string, unknown>>() {
+      if (!inBatch) db.subrequests += 1;
       const trimmed = sql.trimStart().toUpperCase();
       const isDml = trimmed.startsWith("INSERT") || trimmed.startsWith("DELETE");
       if (isDml && !/\bRETURNING\b/i.test(sql)) {
@@ -169,19 +188,13 @@ function createMockD1(sqlite: Database): RinD1Database {
       return { results: sqlite.prepare(sql).all(...(bound as [])) as T[], success: true };
     },
     async run() {
+      if (!inBatch) db.subrequests += 1;
       sqlite.prepare(sql).run(...(bound as []));
       return { results: [], success: true };
     },
   });
 
-  return {
-    prepare: (q) => makeStmt(q),
-    async batch(stmts) {
-      const res = [];
-      for (const s of stmts) res.push(await s.all());
-      return res as never;
-    },
-  };
+  return db;
 }
 
 describe("@openrin/plugin-demo-mode", () => {
@@ -359,7 +372,9 @@ describe("@openrin/plugin-demo-mode", () => {
     );
 
     expect(plugin.id).toBe("demo-mode");
+    db.subrequests = 0;
     await resetDemoDatabase(db, {});
+    expect(db.subrequests).toBeLessThanOrEqual(20);
     const epochRow = sqlite
       .query("SELECT value_json FROM site_settings WHERE key = 'cache.epoch'")
       .get() as { value_json: string };

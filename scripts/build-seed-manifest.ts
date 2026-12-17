@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { extname, join, relative } from "node:path";
+import { renderMarkdownEdgeFallback } from "@openrin/markdown/edge";
 
 export interface SeedImageEntry {
   archivePath: string;
@@ -11,11 +12,21 @@ export interface SeedImageEntry {
   height: number;
 }
 
+export interface PrecompiledMarkdown {
+  renderedHtml: string;
+  toc: unknown[];
+  features: Record<string, unknown>;
+  renderVersion: number;
+  renderMode: string;
+  plainText: string;
+}
+
 export interface SeedArchiveManifest {
   version: "rin-export-v2";
   generatedAt: string;
   files: Record<string, string>;
   images: Record<string, SeedImageEntry>;
+  compiled: Record<string, PrecompiledMarkdown>;
 }
 
 const IMAGE_MIME_BY_EXT: Record<string, string> = {
@@ -27,6 +38,14 @@ const IMAGE_MIME_BY_EXT: Record<string, string> = {
 };
 
 const TEXT_EXTS = new Set([".md", ".json"]);
+
+function stripFrontmatter(raw: string): string {
+  const normalized = raw.replace(/\r\n/g, "\n");
+  if (!normalized.startsWith("---\n")) return normalized;
+  const endIdx = normalized.indexOf("\n---\n", 4);
+  if (endIdx === -1) return normalized;
+  return normalized.slice(endIdx + 5).replace(/^\n+/, "");
+}
 
 function walkFiles(dir: string, out: string[] = []): string[] {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -59,12 +78,25 @@ export function buildSeedManifest(rootDir = join(import.meta.dir, "..")): SeedAr
 
   const files: Record<string, string> = {};
   const images: Record<string, SeedImageEntry> = {};
+  const compiled: Record<string, PrecompiledMarkdown> = {};
 
   for (const absPath of allFiles) {
     const relPath = relative(contentDir, absPath).split("\\").join("/");
     const ext = extname(relPath).toLowerCase();
     if (TEXT_EXTS.has(ext)) {
-      files[relPath] = readFileSync(absPath, "utf8");
+      const raw = readFileSync(absPath, "utf8");
+      files[relPath] = raw;
+      if (ext === ".md") {
+        const res = renderMarkdownEdgeFallback(stripFrontmatter(raw));
+        compiled[relPath] = {
+          renderedHtml: res.renderedHtml,
+          toc: res.toc,
+          features: res.features as unknown as Record<string, unknown>,
+          renderVersion: res.renderVersion,
+          renderMode: res.renderMode,
+          plainText: res.plainText,
+        };
+      }
       continue;
     }
     const mimeType = IMAGE_MIME_BY_EXT[ext];
@@ -88,6 +120,7 @@ export function buildSeedManifest(rootDir = join(import.meta.dir, "..")): SeedAr
     generatedAt: new Date().toISOString(),
     files,
     images,
+    compiled,
   };
 }
 
@@ -96,8 +129,8 @@ if (import.meta.main) {
   const outPath = join(rootDir, "src", "generated", "seed-archive.json");
   mkdirSync(join(rootDir, "src", "generated"), { recursive: true });
   const manifest = buildSeedManifest(rootDir);
-  writeFileSync(outPath, `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
+  writeFileSync(outPath, `${JSON.stringify(manifest)}\n`, "utf8");
   console.log(
-    `Built ${outPath}: ${Object.keys(manifest.files).length} text files, ${Object.keys(manifest.images).length} images.`,
+    `Built ${outPath}: ${Object.keys(manifest.files).length} text files, ${Object.keys(manifest.compiled).length} compiled md, ${Object.keys(manifest.images).length} images.`,
   );
 }

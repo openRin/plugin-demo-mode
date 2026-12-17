@@ -9,11 +9,21 @@ export interface SeedImageSpec {
   height: number;
 }
 
+export interface PrecompiledMarkdown {
+  renderedHtml: string;
+  toc: unknown[];
+  features: Record<string, unknown>;
+  renderVersion: number;
+  renderMode: string;
+  plainText: string;
+}
+
 export interface SeedArchiveData {
   version: string;
   generatedAt: string;
   files: Record<string, string>;
   images: Record<string, SeedImageSpec>;
+  compiled?: Record<string, PrecompiledMarkdown>;
 }
 
 export interface DemoTranslationSeed {
@@ -21,6 +31,7 @@ export interface DemoTranslationSeed {
   title: string;
   summary: string;
   content: string;
+  compiled?: PrecompiledMarkdown;
   sortOrder?: number;
 }
 
@@ -46,7 +57,9 @@ export interface DemoFeedSeed {
 export interface DemoMomentSeed {
   id: string;
   content: string;
+  compiled?: PrecompiledMarkdown;
   translations: Record<string, string>;
+  compiledTranslations: Record<string, PrecompiledMarkdown>;
   mediaUrls: string[];
   createdAt: string;
   updatedAt: string;
@@ -270,6 +283,7 @@ export function getDemoSeedData() {
         title: typeof pf.data.title === "string" ? pf.data.title : slug,
         summary: typeof pf.data.summary === "string" ? pf.data.summary : "",
         content: pf.body,
+        compiled: seedArchive.compiled?.[`${baseDir}/${pf.filename}`],
         ...(typeof pf.data.sortOrder === "number" ? { sortOrder: pf.data.sortOrder } : {}),
       };
     });
@@ -311,19 +325,26 @@ export function getDemoSeedData() {
     if (!primary) continue;
     const d = primary.data;
     const translations: Record<string, string> = {};
+    const compiledTranslations: Record<string, PrecompiledMarkdown> = {};
     for (const pf of parsedFiles.slice(1)) {
       const loc =
         (typeof pf.data.locale === "string" && pf.data.locale) ||
         extractLocaleFromFilename(pf.filename);
       if (loc && pf.body.trim()) {
         translations[loc] = pf.body;
+        const precompiled = seedArchive.compiled?.[`${baseDir}/${pf.filename}`];
+        if (precompiled) {
+          compiledTranslations[loc] = precompiled;
+        }
       }
     }
     const createdAt = typeof d.createdAt === "string" ? d.createdAt : "2026-01-01T00:00:00.000Z";
     moments.push({
       id: typeof d.id === "string" && d.id ? d.id : `moment-${baseDir.split("/")[1] ?? moments.length + 1}`,
       content: primary.body,
+      compiled: seedArchive.compiled?.[`${baseDir}/${primary.filename}`],
       translations,
+      compiledTranslations,
       mediaUrls: Array.isArray(d.media) ? d.media.map((u) => String(u).trim()).filter(Boolean) : [],
       createdAt,
       updatedAt: typeof d.updatedAt === "string" ? d.updatedAt : createdAt,

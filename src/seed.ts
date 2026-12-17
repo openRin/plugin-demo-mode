@@ -1,4 +1,8 @@
-import { BUILTIN_FEATURE_MANIFESTS, type RinD1Database } from "@openrin/contracts";
+import {
+  BUILTIN_FEATURE_MANIFESTS,
+  type RinD1Database,
+  type RinD1PreparedStatement,
+} from "@openrin/contracts";
 import { renderMarkdownEdgeFallback } from "@openrin/markdown/edge";
 import { getDemoCredentials } from "./config.ts";
 import { generateOpaqueToken, hashPassword } from "./crypto.ts";
@@ -33,6 +37,16 @@ const RESET_TABLES_IN_ORDER = [
 
 const PLUGIN_ID = "demo-mode";
 const MEDIA_MANIFEST_KEY = "media_manifest";
+const MAX_BATCH_STATEMENTS = 40;
+const MAX_BATCH_PAYLOAD_CHARS = 220_000;
+
+const passwordHashCache = new Map<string, string>();
+let cachedFooterHtml: string | null = null;
+
+interface QueuedStatement {
+  stmt: RinD1PreparedStatement;
+  weightChars: number;
+}
 
 function slugifyTag(raw: string): string {
   const normalized = raw
@@ -61,16 +75,43 @@ function defaultModulesState(): Record<string, boolean> {
   return states;
 }
 
-async function readCurrentEpoch(db: RinD1Database): Promise<number> {
-  try {
-    const row = await db
-      .prepare("SELECT value_json FROM site_settings WHERE key = ? LIMIT 1")
-      .bind("cache.epoch")
-      .first<{ value_json?: string }>();
-    const parsed = row?.value_json ? Number(JSON.parse(row.value_json)) : 0;
-    return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
-  } catch {
-    return 0;
+async function getCachedPasswordHash(password: string): Promise<string> {
+  const cached = passwordHashCache.get(password);
+  if (cached) return cached;
+  const computed = await hashPassword(password);
+  passwordHashCache.set(password, computed);
+  return computed;
+}
+
+function getFooterHtml(): string {
+  if (cachedFooterHtml === null) {
+    cachedFooterHtml = renderMarkdownEdgeFallback(DEMO_SITE_CONFIG.siteFooterMd).renderedHtml;
+  }
+  return cachedFooterHtml;
+}
+
+async function executeBatchedStatements(
+  db: RinD1Database,
+  items: readonly QueuedStatement[],
+): Promise<void> {
+  if (items.length === 0) return;
+  let chunk: RinD1PreparedStatement[] = [];
+  let chunkChars = 0;
+
+  for (const item of items) {
+    if (
+      chunk.length > 0 &&
+      (chunk.length >= MAX_BATCH_STATEMENTS || chunkChars + item.weightChars > MAX_BATCH_PAYLOAD_CHARS)
+    ) {
+      await db.batch(chunk);
+      chunk = [];
+      chunkChars = 0;
+    }
+    chunk.push(item.stmt);
+    chunkChars += item.weightChars;
+  }
+  if (chunk.length > 0) {
+    await db.batch(chunk);
   }
 }
 
@@ -128,72 +169,113 @@ export function computeSeedFingerprint(
   return `${contentHash}:${(h >>> 0).toString(16).padStart(8, "0")}`;
 }
 
+function parseMediaManifestJson(raw: string | undefined): Record<string, DemoMediaManifestEntry> {
+  if (!raw) return {};
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? (parsed as Record<string, DemoMediaManifestEntry>)
+      : {};
+  } catch {
+    return {};
+  }
+}
+
+async function readInitialStateForReset(db: RinD1Database): Promise<{
+  prevEpoch: number;
+  mediaManifest: Record<string, DemoMediaManifestEntry>;
+}> {
+  try {
+    const res = await db.batch<{ value_json?: string }>([
+      db.prepare("SELECT value_json FROM site_settings WHERE key = ? LIMIT 1").bind("cache.epoch"),
+      db
+        .prepare("SELECT value_json FROM plugin_kv WHERE plugin_id = ? AND key = ? LIMIT 1")
+        .bind(PLUGIN_ID, MEDIA_MANIFEST_KEY),
+    ]);
+    const epochRaw = res[0]?.results?.[0]?.value_json;
+    const parsedEpoch = epochRaw ? Number(JSON.parse(epochRaw)) : 0;
+    const prevEpoch = Number.isFinite(parsedEpoch) && parsedEpoch > 0 ? parsedEpoch : 0;
+    const mediaManifest = parseMediaManifestJson(res[1]?.results?.[0]?.value_json);
+    return { prevEpoch, mediaManifest };
+  } catch {
+    return { prevEpoch: 0, mediaManifest: await readMediaManifest(db) };
+  }
+}
+
 export async function resetDemoDatabase(
   db: RinD1Database,
   env: Record<string, unknown>,
 ): Promise<{ cacheEpoch: number }> {
   const creds = getDemoCredentials(env);
-  const prevEpoch = await readCurrentEpoch(db);
+  const { prevEpoch, mediaManifest } = await readInitialStateForReset(db);
   const nextEpoch = Math.max(1, prevEpoch + 1);
   const nowIso = new Date().toISOString();
-  const passwordHash = await hashPassword(creds.password);
+  const passwordHash = await getCachedPasswordHash(creds.password);
   const rawJwtSecret = typeof env.JWT_SECRET === "string" ? env.JWT_SECRET : "";
   const signingSecret = rawJwtSecret.length >= 16 ? rawJwtSecret : generateOpaqueToken(32);
 
   const seedData = getDemoSeedData();
-  const mediaManifest = await readMediaManifest(db);
   const seedFingerprint = computeSeedFingerprint(seedData.contentHash, mediaManifest);
 
-  await db.batch(RESET_TABLES_IN_ORDER.map((table) => db.prepare(`DELETE FROM ${table}`)));
+  // Batch 2: Wipe tables + insert admin user
+  const resetAndUserBatch = await db.batch<{ id: number }>([
+    ...RESET_TABLES_IN_ORDER.map((table) => db.prepare(`DELETE FROM ${table}`)),
+    db
+      .prepare(
+        "INSERT INTO users (username, display_name, email, avatar_url, password_hash, role, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'admin', 'active', ?, ?) RETURNING id",
+      )
+      .bind(
+        creds.username,
+        "Rin Demo",
+        null,
+        DEMO_SITE_CONFIG.siteAvatar,
+        passwordHash,
+        nowIso,
+        nowIso,
+      ),
+  ]);
 
-  const userRes = await db
-    .prepare(
-      "INSERT INTO users (username, display_name, email, avatar_url, password_hash, role, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'admin', 'active', ?, ?) RETURNING id",
-    )
-    .bind(
-      creds.username,
-      "Rin Demo",
-      null,
-      DEMO_SITE_CONFIG.siteAvatar,
-      passwordHash,
-      nowIso,
-      nowIso,
-    )
-    .all<{ id: number }>();
-
-  const authorId = userRes.results?.[0]?.id;
+  const authorId = resetAndUserBatch[RESET_TABLES_IN_ORDER.length]?.results?.[0]?.id;
   if (!authorId) {
     throw new Error("Failed to seed demo admin user");
   }
 
-  const mediaUrlMap = new Map<string, string>();
-  for (const entry of Object.values(mediaManifest)) {
+  // Batch 3: Insert all valid media_assets in 1 batch
+  const validMedia = Object.values(mediaManifest).filter((entry) => {
     const spec = seedData.images[entry.archivePath];
-    if (!spec || spec.sha256 !== entry.sha256) continue;
-    const insertedAsset = await db
-      .prepare(
-        "INSERT INTO media_assets (key, url, mime_type, size_bytes, storage_backend, uploader_id, created_at, width, height) VALUES (?, ?, ?, ?, 'r2', ?, ?, ?, ?) RETURNING id",
-      )
-      .bind(
-        entry.key,
-        entry.url,
-        entry.mimeType,
-        entry.sizeBytes,
-        authorId,
-        nowIso,
-        entry.width ?? spec.width,
-        entry.height ?? spec.height,
-      )
-      .all<{ id: number }>();
+    return Boolean(spec && spec.sha256 === entry.sha256);
+  });
 
-    const assetId = insertedAsset.results?.[0]?.id;
-    if (!assetId) continue;
-    mediaUrlMap.set(entry.archivePath, entry.url);
+  const mediaUrlMap = new Map<string, string>();
+  const variantQueue: QueuedStatement[] = [];
+  if (validMedia.length > 0) {
+    const insertedAssets = await db.batch<{ id: number }>(
+      validMedia.map((entry) => {
+        const spec = seedData.images[entry.archivePath]!;
+        return db
+          .prepare(
+            "INSERT INTO media_assets (key, url, mime_type, size_bytes, storage_backend, uploader_id, created_at, width, height) VALUES (?, ?, ?, ?, 'r2', ?, ?, ?, ?) RETURNING id",
+          )
+          .bind(
+            entry.key,
+            entry.url,
+            entry.mimeType,
+            entry.sizeBytes,
+            authorId,
+            nowIso,
+            entry.width ?? spec.width,
+            entry.height ?? spec.height,
+          );
+      }),
+    );
 
-    if (entry.variants.length > 0) {
-      await db.batch(
-        entry.variants.map((variant) =>
-          db
+    validMedia.forEach((entry, idx) => {
+      const assetId = insertedAssets[idx]?.results?.[0]?.id;
+      if (!assetId) return;
+      mediaUrlMap.set(entry.archivePath, entry.url);
+      for (const variant of entry.variants) {
+        variantQueue.push({
+          stmt: db
             .prepare(
               "INSERT INTO media_variants (asset_id, preset, width, height, key, url, mime_type, size_bytes, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
             )
@@ -208,18 +290,20 @@ export async function resetDemoDatabase(
               variant.sizeBytes,
               nowIso,
             ),
-        ),
-      );
-    }
+          weightChars: 240,
+        });
+      }
+    });
   }
 
+  // Batch 4: Insert media_variants + site_settings + unique tags
   const rawThemeOverride =
     typeof env.RIN_DEMO_THEME === "string" ? env.RIN_DEMO_THEME.trim() : "";
   const activeThemeId = rawThemeOverride || DEMO_SITE_CONFIG.activeThemeId;
   const activeThemeSettings =
     activeThemeId === DEMO_SITE_CONFIG.activeThemeId ? DEMO_SITE_CONFIG.themeSettings : {};
 
-  const footerHtml = renderMarkdownEdgeFallback(DEMO_SITE_CONFIG.siteFooterMd).renderedHtml;
+  const footerHtml = getFooterHtml();
   const settingsRows: Array<[string, unknown, number]> = [
     ["site.initialized", true, 1],
     ["site.name", DEMO_SITE_CONFIG.siteName, 1],
@@ -237,116 +321,168 @@ export async function resetDemoDatabase(
     ["demo.seed_fingerprint", seedFingerprint, 0],
   ];
 
-  await db.batch(
-    settingsRows.map(([key, value, isPublic]) =>
-      db
-        .prepare(
-          "INSERT INTO site_settings (key, value_json, is_public, updated_at) VALUES (?, ?, ?, ?)",
-        )
-        .bind(key, JSON.stringify(value), isPublic, nowIso),
-    ),
-  );
-
-  const entryIdBySlug = new Map<string, number>();
   const allEntries = [...seedData.posts, ...seedData.pages];
+  const uniqueTags = new Map<string, { name: string; createdAt: string }>();
   for (const entry of allEntries) {
-    const resolvedCoverPath = resolveRelativeArchivePath(entry.baseDir, entry.cover);
-    const coverImage = resolvedCoverPath
-      ? (mediaUrlMap.get(resolvedCoverPath) ?? null)
-      : entry.cover;
+    for (const tagName of entry.tags) {
+      const tagSlug = slugifyTag(tagName);
+      if (!uniqueTags.has(tagSlug)) {
+        uniqueTags.set(tagSlug, { name: tagName, createdAt: entry.publishedAt });
+      }
+    }
+  }
 
-    const inserted = await db
-      .prepare(
-        "INSERT INTO entries (slug, type, status, author_id, cover_image, pinned, listed, published_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
-      )
-      .bind(
-        entry.slug,
-        entry.type,
-        entry.status,
-        authorId,
-        coverImage,
-        entry.pinned ? 1 : 0,
-        entry.listed ? 1 : 0,
-        entry.publishedAt,
-        entry.createdAt,
-        entry.updatedAt,
-      )
-      .all<{ id: number }>();
-
-    const entryId = inserted.results?.[0]?.id;
-    if (!entryId) continue;
-    entryIdBySlug.set(entry.slug, entryId);
-
-    const compiled = entry.translations.map((tr) => {
-      const contentMd = rewriteMarkdownImageRefs(tr.content, entry.baseDir, mediaUrlMap);
+  const setupQueue: QueuedStatement[] = [
+    ...variantQueue,
+    ...settingsRows.map(([key, value, isPublic]) => {
+      const json = JSON.stringify(value);
       return {
-        ...tr,
-        contentMd,
-        compiled: renderMarkdownEdgeFallback(contentMd),
+        stmt: db
+          .prepare(
+            "INSERT INTO site_settings (key, value_json, is_public, updated_at) VALUES (?, ?, ?, ?)",
+          )
+          .bind(key, json, isPublic, nowIso),
+        weightChars: key.length + json.length + 64,
       };
-    });
+    }),
+    ...[...uniqueTags.entries()].map(([tagSlug, info]) => ({
+      stmt: db
+        .prepare(
+          "INSERT INTO tags (slug, name, created_at) VALUES (?, ?, ?) ON CONFLICT(slug) DO NOTHING",
+        )
+        .bind(tagSlug, info.name, info.createdAt),
+      weightChars: tagSlug.length + info.name.length + 64,
+    })),
+  ];
+  await executeBatchedStatements(db, setupQueue);
 
-    const stmts = [
-      ...compiled.map((item, idx) =>
-        db
+  // Batch 5: Insert all entries (posts + pages) in 1 batch
+  const entryIdBySlug = new Map<string, number>();
+  if (allEntries.length > 0) {
+    const insertedEntries = await db.batch<{ id: number }>(
+      allEntries.map((entry) => {
+        const resolvedCoverPath = resolveRelativeArchivePath(entry.baseDir, entry.cover);
+        const coverImage = resolvedCoverPath
+          ? (mediaUrlMap.get(resolvedCoverPath) ?? null)
+          : entry.cover;
+        return db
+          .prepare(
+            "INSERT INTO entries (slug, type, status, author_id, cover_image, pinned, listed, published_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
+          )
+          .bind(
+            entry.slug,
+            entry.type,
+            entry.status,
+            authorId,
+            coverImage,
+            entry.pinned ? 1 : 0,
+            entry.listed ? 1 : 0,
+            entry.publishedAt,
+            entry.createdAt,
+            entry.updatedAt,
+          );
+      }),
+    );
+
+    allEntries.forEach((entry, idx) => {
+      const id = insertedEntries[idx]?.results?.[0]?.id;
+      if (id) entryIdBySlug.set(entry.slug, id);
+    });
+  }
+
+  // Batches 6..N: Queue all translations, entry_tags, entries_fts, entry_stats, moments, friends
+  const contentQueue: QueuedStatement[] = [];
+  for (const entry of allEntries) {
+    const entryId = entryIdBySlug.get(entry.slug);
+    if (!entryId) continue;
+
+    entry.translations.forEach((tr, idx) => {
+      const contentMd = rewriteMarkdownImageRefs(tr.content, entry.baseDir, mediaUrlMap);
+      const pre = tr.compiled;
+      const compiled = pre
+        ? {
+            renderedHtml: rewriteMarkdownImageRefs(pre.renderedHtml, entry.baseDir, mediaUrlMap),
+            toc: pre.toc,
+            features: pre.features,
+            renderVersion: pre.renderVersion,
+            renderMode: pre.renderMode,
+            plainText: pre.plainText,
+          }
+        : renderMarkdownEdgeFallback(contentMd);
+      const tocJson = JSON.stringify(compiled.toc);
+      const featuresJson = JSON.stringify(compiled.features);
+
+      contentQueue.push({
+        stmt: db
           .prepare(
             "INSERT INTO entry_translations (entry_id, locale, title, summary, content_md, rendered_html, toc_json, features_json, render_version, render_mode, plain_text, sort_order, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
           )
           .bind(
             entryId,
-            item.locale,
-            item.title,
-            item.summary,
-            item.contentMd,
-            item.compiled.renderedHtml,
-            JSON.stringify(item.compiled.toc),
-            JSON.stringify(item.compiled.features),
-            item.compiled.renderVersion,
-            item.compiled.renderMode,
-            item.compiled.plainText,
-            item.sortOrder ?? idx,
+            tr.locale,
+            tr.title,
+            tr.summary,
+            contentMd,
+            compiled.renderedHtml,
+            tocJson,
+            featuresJson,
+            compiled.renderVersion,
+            compiled.renderMode,
+            compiled.plainText,
+            tr.sortOrder ?? idx,
             entry.updatedAt,
           ),
-      ),
-      ...entry.tags.flatMap((tagName) => {
-        const tagSlug = slugifyTag(tagName);
-        return [
-          db
-            .prepare(
-              "INSERT INTO tags (slug, name, created_at) VALUES (?, ?, ?) ON CONFLICT(slug) DO NOTHING",
-            )
-            .bind(tagSlug, tagName, entry.publishedAt),
-          db
-            .prepare(
-              "INSERT OR IGNORE INTO entry_tags (entry_id, tag_id, created_at) SELECT ?, id, ? FROM tags WHERE slug = ?",
-            )
-            .bind(entryId, entry.publishedAt, tagSlug),
-        ];
-      }),
-      ...compiled.map((item) =>
-        db
+        weightChars:
+          tr.title.length +
+          tr.summary.length +
+          contentMd.length +
+          compiled.renderedHtml.length +
+          compiled.plainText.length +
+          tocJson.length +
+          128,
+      });
+
+      contentQueue.push({
+        stmt: db
           .prepare(
             "INSERT INTO entries_fts (entry_id, locale, title, summary, plain_text) VALUES (?, ?, ?, ?, ?)",
           )
-          .bind(entryId, item.locale, item.title, item.summary, item.compiled.plainText),
-      ),
-      db
+          .bind(entryId, tr.locale, tr.title, tr.summary, compiled.plainText),
+        weightChars: tr.title.length + tr.summary.length + compiled.plainText.length + 64,
+      });
+    });
+
+    for (const tagName of entry.tags) {
+      const tagSlug = slugifyTag(tagName);
+      contentQueue.push({
+        stmt: db
+          .prepare(
+            "INSERT OR IGNORE INTO entry_tags (entry_id, tag_id, created_at) SELECT ?, id, ? FROM tags WHERE slug = ?",
+          )
+          .bind(entryId, entry.publishedAt, tagSlug),
+        weightChars: tagSlug.length + 64,
+      });
+    }
+
+    contentQueue.push({
+      stmt: db
         .prepare(
           "INSERT INTO entry_stats (entry_id, pv, hll_data, updated_at) VALUES (?, ?, '', ?)",
         )
         .bind(entryId, deterministicPv(entry.slug), nowIso),
-    ];
-
-    await db.batch(stmts);
+      weightChars: 64,
+    });
   }
 
-  const momentStmts = seedData.moments.map((moment) => {
-    const zhCompiled = renderMarkdownEdgeFallback(moment.content);
+  for (const moment of seedData.moments) {
+    const zhRendered = moment.compiled?.renderedHtml ?? renderMarkdownEdgeFallback(moment.content).renderedHtml;
     const translations: Record<string, { contentMd: string; renderedHtml: string }> = {};
     for (const [loc, md] of Object.entries(moment.translations)) {
       translations[loc] = {
         contentMd: md,
-        renderedHtml: renderMarkdownEdgeFallback(md).renderedHtml,
+        renderedHtml:
+          moment.compiledTranslations[loc]?.renderedHtml ??
+          renderMarkdownEdgeFallback(md).renderedHtml,
       };
     }
     const resolvedMedia = moment.mediaUrls
@@ -355,44 +491,51 @@ export async function resetDemoDatabase(
         return archivePath ? mediaUrlMap.get(archivePath) : ref;
       })
       .filter((u): u is string => Boolean(u));
+    const mediaJson = JSON.stringify(resolvedMedia);
+    const translationsJson = JSON.stringify(translations);
 
-    return db
-      .prepare(
-        "INSERT INTO moments (author_id, content_md, rendered_html, media_json, translations_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-      )
-      .bind(
-        authorId,
-        moment.content,
-        zhCompiled.renderedHtml,
-        JSON.stringify(resolvedMedia),
-        JSON.stringify(translations),
-        moment.createdAt,
-        moment.updatedAt,
-      );
-  });
-
-  const friendStmts = seedData.friends.map((friend) =>
-    db
-      .prepare(
-        "INSERT INTO friends (name, description, avatar_url, site_url, rss_url, user_id, status, health_status, last_checked_at, sort_order, created_at, updated_at) VALUES (?, ?, ?, ?, NULL, NULL, ?, 'healthy', ?, ?, ?, ?)",
-      )
-      .bind(
-        friend.name,
-        friend.desc,
-        friend.avatar,
-        friend.url,
-        friend.status ?? "approved",
-        nowIso,
-        friend.sortOrder,
-        nowIso,
-        nowIso,
-      ),
-  );
-
-  if (momentStmts.length > 0 || friendStmts.length > 0) {
-    await db.batch([...momentStmts, ...friendStmts]);
+    contentQueue.push({
+      stmt: db
+        .prepare(
+          "INSERT INTO moments (author_id, content_md, rendered_html, media_json, translations_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(
+          authorId,
+          moment.content,
+          zhRendered,
+          mediaJson,
+          translationsJson,
+          moment.createdAt,
+          moment.updatedAt,
+        ),
+      weightChars: moment.content.length + zhRendered.length + mediaJson.length + translationsJson.length + 64,
+    });
   }
 
+  for (const friend of seedData.friends) {
+    contentQueue.push({
+      stmt: db
+        .prepare(
+          "INSERT INTO friends (name, description, avatar_url, site_url, rss_url, user_id, status, health_status, last_checked_at, sort_order, created_at, updated_at) VALUES (?, ?, ?, ?, NULL, NULL, ?, 'healthy', ?, ?, ?, ?)",
+        )
+        .bind(
+          friend.name,
+          friend.desc,
+          friend.avatar,
+          friend.url,
+          friend.status ?? "approved",
+          nowIso,
+          friend.sortOrder,
+          nowIso,
+          nowIso,
+        ),
+      weightChars: friend.name.length + friend.desc.length + friend.url.length + 128,
+    });
+  }
+
+  await executeBatchedStatements(db, contentQueue);
+
+  // Final 1-2 batches: comments (top-level then replies)
   const resolvedComments = seedData.comments
     .map((comment) => ({
       comment,
@@ -469,26 +612,33 @@ export async function seedDemoIfUninitialized(
   env: Record<string, unknown>,
 ): Promise<{ seeded: boolean; cacheEpoch?: number }> {
   const seedData = getDemoSeedData();
-  const mediaManifest = await readMediaManifest(db);
-  const expectedFingerprint = computeSeedFingerprint(seedData.contentHash, mediaManifest);
-
   let initialized = false;
   let storedFingerprint = "";
+  let mediaManifest: Record<string, DemoMediaManifestEntry> = {};
+
   try {
-    const rows = await db
-      .prepare("SELECT key, value_json FROM site_settings WHERE key IN ('site.initialized', 'demo.seed_fingerprint')")
-      .all<{ key: string; value_json: string }>();
-    for (const row of rows.results ?? []) {
+    const res = await db.batch<{ key?: string; value_json?: string }>([
+      db.prepare(
+        "SELECT key, value_json FROM site_settings WHERE key IN ('site.initialized', 'demo.seed_fingerprint')",
+      ),
+      db
+        .prepare("SELECT value_json FROM plugin_kv WHERE plugin_id = ? AND key = ? LIMIT 1")
+        .bind(PLUGIN_ID, MEDIA_MANIFEST_KEY),
+    ]);
+    for (const row of res[0]?.results ?? []) {
       if (row.key === "site.initialized") {
-        initialized = JSON.parse(row.value_json) === true;
+        initialized = row.value_json ? JSON.parse(row.value_json) === true : false;
       } else if (row.key === "demo.seed_fingerprint") {
-        storedFingerprint = String(JSON.parse(row.value_json) ?? "");
+        storedFingerprint = String(row.value_json ? (JSON.parse(row.value_json) ?? "") : "");
       }
     }
+    mediaManifest = parseMediaManifestJson(res[1]?.results?.[0]?.value_json);
   } catch {
     initialized = false;
+    mediaManifest = await readMediaManifest(db);
   }
 
+  const expectedFingerprint = computeSeedFingerprint(seedData.contentHash, mediaManifest);
   if (initialized && storedFingerprint === expectedFingerprint) {
     return { seeded: false };
   }
