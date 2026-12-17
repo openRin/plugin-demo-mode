@@ -38,7 +38,7 @@ const RESET_TABLES_IN_ORDER = [
 const PLUGIN_ID = "demo-mode";
 const MEDIA_MANIFEST_KEY = "media_manifest";
 const MAX_BATCH_STATEMENTS = 40;
-const MAX_BATCH_PAYLOAD_CHARS = 350_000;
+const MAX_BATCH_PAYLOAD_CHARS = 250_000;
 
 const passwordHashCache = new Map<string, string>();
 let cachedFooterHtml: string | null = null;
@@ -75,7 +75,13 @@ function defaultModulesState(): Record<string, boolean> {
   return states;
 }
 
-async function getCachedPasswordHash(password: string): Promise<string> {
+async function getCachedPasswordHash(
+  password: string,
+  prebuiltHash?: string,
+): Promise<string> {
+  if (password === "demo1234" && prebuiltHash) {
+    return prebuiltHash;
+  }
   const cached = passwordHashCache.get(password);
   if (cached) return cached;
   const computed = await hashPassword(password);
@@ -83,7 +89,8 @@ async function getCachedPasswordHash(password: string): Promise<string> {
   return computed;
 }
 
-function getFooterHtml(): string {
+function getFooterHtml(prebuiltFooterHtml?: string): string {
+  if (prebuiltFooterHtml) return prebuiltFooterHtml;
   if (cachedFooterHtml === null) {
     cachedFooterHtml = renderMarkdownEdgeFallback(DEMO_SITE_CONFIG.siteFooterMd).renderedHtml;
   }
@@ -205,16 +212,17 @@ async function readInitialStateForReset(db: RinD1Database): Promise<{
 export async function resetDemoDatabase(
   db: RinD1Database,
   env: Record<string, unknown>,
+  preloaded?: { prevEpoch: number; mediaManifest: Record<string, DemoMediaManifestEntry> },
 ): Promise<{ cacheEpoch: number }> {
   const creds = getDemoCredentials(env);
-  const { prevEpoch, mediaManifest } = await readInitialStateForReset(db);
+  const { prevEpoch, mediaManifest } = preloaded ?? (await readInitialStateForReset(db));
   const nextEpoch = Math.max(1, prevEpoch + 1);
   const nowIso = new Date().toISOString();
-  const passwordHash = await getCachedPasswordHash(creds.password);
+  const seedData = getDemoSeedData();
+  const passwordHash = await getCachedPasswordHash(creds.password, seedData.defaultPasswordHash);
   const rawJwtSecret = typeof env.JWT_SECRET === "string" ? env.JWT_SECRET : "";
   const signingSecret = rawJwtSecret.length >= 16 ? rawJwtSecret : generateOpaqueToken(32);
 
-  const seedData = getDemoSeedData();
   const seedFingerprint = computeSeedFingerprint(seedData.contentHash, mediaManifest);
 
   // Batch 2: Wipe tables + insert admin user
@@ -303,7 +311,7 @@ export async function resetDemoDatabase(
   const activeThemeSettings =
     activeThemeId === DEMO_SITE_CONFIG.activeThemeId ? DEMO_SITE_CONFIG.themeSettings : {};
 
-  const footerHtml = getFooterHtml();
+  const footerHtml = getFooterHtml(seedData.footerHtml);
   const settingsRows: Array<[string, unknown, number]> = [
     ["site.initialized", true, 1],
     ["site.name", DEMO_SITE_CONFIG.siteName, 1],
@@ -614,12 +622,13 @@ export async function seedDemoIfUninitialized(
   const seedData = getDemoSeedData();
   let initialized = false;
   let storedFingerprint = "";
+  let prevEpoch = 0;
   let mediaManifest: Record<string, DemoMediaManifestEntry> = {};
 
   try {
     const res = await db.batch<{ key?: string; value_json?: string }>([
       db.prepare(
-        "SELECT key, value_json FROM site_settings WHERE key IN ('site.initialized', 'demo.seed_fingerprint')",
+        "SELECT key, value_json FROM site_settings WHERE key IN ('site.initialized', 'demo.seed_fingerprint', 'cache.epoch')",
       ),
       db
         .prepare("SELECT value_json FROM plugin_kv WHERE plugin_id = ? AND key = ? LIMIT 1")
@@ -630,6 +639,9 @@ export async function seedDemoIfUninitialized(
         initialized = row.value_json ? JSON.parse(row.value_json) === true : false;
       } else if (row.key === "demo.seed_fingerprint") {
         storedFingerprint = String(row.value_json ? (JSON.parse(row.value_json) ?? "") : "");
+      } else if (row.key === "cache.epoch") {
+        const parsed = row.value_json ? Number(JSON.parse(row.value_json)) : 0;
+        prevEpoch = Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
       }
     }
     mediaManifest = parseMediaManifestJson(res[1]?.results?.[0]?.value_json);
@@ -643,6 +655,6 @@ export async function seedDemoIfUninitialized(
     return { seeded: false };
   }
 
-  const res = await resetDemoDatabase(db, env);
+  const res = await resetDemoDatabase(db, env, { prevEpoch, mediaManifest });
   return { seeded: true, cacheEpoch: res.cacheEpoch };
 }

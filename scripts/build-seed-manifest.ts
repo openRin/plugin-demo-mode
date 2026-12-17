@@ -2,6 +2,8 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { extname, join, relative } from "node:path";
 import { renderMarkdownBrowser } from "@openrin/markdown/browser";
+import { renderMarkdownEdgeFallback } from "@openrin/markdown/edge";
+import { hashPassword } from "../src/crypto.ts";
 
 export interface SeedImageEntry {
   archivePath: string;
@@ -21,12 +23,58 @@ export interface PrecompiledMarkdown {
   plainText: string;
 }
 
-export interface SeedArchiveManifest {
+export interface PrebuiltTranslationSeed {
+  locale: string;
+  title: string;
+  summary: string;
+  content: string;
+  compiled: PrecompiledMarkdown;
+  sortOrder?: number;
+}
+
+export interface PrebuiltFeedSeed {
+  id: string;
+  type: "post" | "page";
+  slug: string;
+  title: string;
+  summary: string;
+  content: string;
+  status: "published" | "draft" | "archived";
+  listed: boolean;
+  pinned: boolean;
+  cover: string | null;
+  tags: string[];
+  translations: PrebuiltTranslationSeed[];
+  createdAt: string;
+  updatedAt: string;
+  publishedAt: string;
+  baseDir: string;
+}
+
+export interface PrebuiltMomentSeed {
+  id: string;
+  content: string;
+  compiled: PrecompiledMarkdown;
+  translations: Record<string, string>;
+  compiledTranslations: Record<string, PrecompiledMarkdown>;
+  mediaUrls: string[];
+  createdAt: string;
+  updatedAt: string;
+  baseDir: string;
+}
+
+export interface PrebuiltArchiveManifest {
   version: "rin-export-v2";
   generatedAt: string;
-  files: Record<string, string>;
+  contentHash: string;
+  defaultPasswordHash: string;
+  footerHtml: string;
+  posts: PrebuiltFeedSeed[];
+  pages: PrebuiltFeedSeed[];
+  moments: PrebuiltMomentSeed[];
+  comments: unknown[];
+  friends: unknown[];
   images: Record<string, SeedImageEntry>;
-  compiled: Record<string, PrecompiledMarkdown>;
 }
 
 const IMAGE_MIME_BY_EXT: Record<string, string> = {
@@ -38,6 +86,9 @@ const IMAGE_MIME_BY_EXT: Record<string, string> = {
 };
 
 const TEXT_EXTS = new Set([".md", ".json"]);
+
+const DEMO_FOOTER_MD =
+  "Rin Demo · 演示数据每小时自动重置 · 后台账号 `demo` / `demo1234` · [文档](https://docs.openrin.org)";
 
 interface KatexModule {
   renderToString(
@@ -66,12 +117,93 @@ async function loadOptionalKatex(rootDir: string): Promise<KatexModule | null> {
   return null;
 }
 
-function stripFrontmatter(raw: string): string {
+function stripQuotes(raw: string): string {
+  const s = raw.trim();
+  if ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'"))) {
+    return s.slice(1, -1).replace(/\\"/g, '"').replace(/\\\\/g, "\\");
+  }
+  return s;
+}
+
+function parseScalar(raw: string): unknown {
+  const s = raw.trim();
+  if (s === "true") return true;
+  if (s === "false") return false;
+  if (s === "null" || s === "~") return null;
+  if (s === "[]") return [];
+  if (/^-?\d+(\.\d+)?$/.test(s)) return Number(s);
+  return stripQuotes(s);
+}
+
+function parseFrontmatter(raw: string): { data: Record<string, unknown>; body: string } {
   const normalized = raw.replace(/\r\n/g, "\n");
-  if (!normalized.startsWith("---\n")) return normalized;
+  if (!normalized.startsWith("---\n")) {
+    return { data: {}, body: normalized };
+  }
   const endIdx = normalized.indexOf("\n---\n", 4);
-  if (endIdx === -1) return normalized;
-  return normalized.slice(endIdx + 5).replace(/^\n+/, "");
+  if (endIdx === -1) {
+    return { data: {}, body: normalized };
+  }
+  const yamlBlock = normalized.slice(4, endIdx);
+  const body = normalized.slice(endIdx + 5).replace(/^\n+/, "");
+  const data: Record<string, unknown> = {};
+  let currentListKey: string | null = null;
+
+  for (const line of yamlBlock.split("\n")) {
+    if (!line.trim() || line.trim().startsWith("#")) continue;
+    const listMatch = line.match(/^\s*-\s+(.*)$/);
+    if (listMatch && currentListKey) {
+      const arr = Array.isArray(data[currentListKey]) ? (data[currentListKey] as unknown[]) : [];
+      arr.push(parseScalar(listMatch[1] ?? ""));
+      data[currentListKey] = arr;
+      continue;
+    }
+    const kvMatch = line.match(/^([A-Za-z0-9_]+):\s*(.*)$/);
+    if (!kvMatch) {
+      currentListKey = null;
+      continue;
+    }
+    const key = kvMatch[1] ?? "";
+    const rest = (kvMatch[2] ?? "").trim();
+    if (rest === "") {
+      data[key] = [];
+      currentListKey = key;
+    } else {
+      data[key] = parseScalar(rest);
+      currentListKey = null;
+    }
+  }
+  return { data, body };
+}
+
+function extractLocaleFromFilename(filename: string): string | null {
+  if (filename === "index.md") return "zh-CN";
+  const match = filename.match(/^index\.([A-Za-z0-9-]+)\.md$/i);
+  return match?.[1] ?? null;
+}
+
+function computeContentHash(
+  files: Record<string, string>,
+  images: Record<string, SeedImageEntry>,
+): string {
+  let h = 2166136261;
+  const entries = [
+    ...Object.entries(files).sort(([a], [b]) => a.localeCompare(b)),
+    ...Object.entries(images)
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([k, v]) => [k, v.sha256] as const),
+  ];
+  for (const [k, v] of entries) {
+    for (let i = 0; i < k.length; i++) {
+      h ^= k.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    for (let i = 0; i < v.length; i++) {
+      h ^= v.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+  }
+  return (h >>> 0).toString(16).padStart(8, "0");
 }
 
 function walkFiles(dir: string, out: string[] = []): string[] {
@@ -101,14 +233,14 @@ function readImageDimensions(filePath: string): { width: number; height: number 
 
 export async function buildSeedManifest(
   rootDir = join(import.meta.dir, ".."),
-): Promise<SeedArchiveManifest> {
+): Promise<PrebuiltArchiveManifest> {
   const contentDir = join(rootDir, "content");
   const allFiles = walkFiles(contentDir).sort();
   const katex = await loadOptionalKatex(rootDir);
 
   const files: Record<string, string> = {};
   const images: Record<string, SeedImageEntry> = {};
-  const compiled: Record<string, PrecompiledMarkdown> = {};
+  const compiledMap: Record<string, PrecompiledMarkdown> = {};
 
   for (const absPath of allFiles) {
     const relPath = relative(contentDir, absPath).split("\\").join("/");
@@ -117,17 +249,18 @@ export async function buildSeedManifest(
       const raw = readFileSync(absPath, "utf8");
       files[relPath] = raw;
       if (ext === ".md") {
-        const res = await renderMarkdownBrowser(stripFrontmatter(raw), {
+        const { body } = parseFrontmatter(raw);
+        const res = await renderMarkdownBrowser(body, {
           renderMath: katex
             ? async (expr, displayMode) =>
                 katex.renderToString(expr, {
                   displayMode,
                   throwOnError: false,
-                  output: "htmlAndMathml",
+                  output: "html",
                 })
             : undefined,
         });
-        compiled[relPath] = {
+        compiledMap[relPath] = {
           renderedHtml: res.renderedHtml,
           toc: res.toc,
           features: res.features as unknown as Record<string, unknown>,
@@ -154,12 +287,141 @@ export async function buildSeedManifest(
     }
   }
 
+  const postGroups = new Map<string, Array<{ filename: string; raw: string }>>();
+  const momentGroups = new Map<string, Array<{ filename: string; raw: string }>>();
+
+  for (const [path, raw] of Object.entries(files)) {
+    if (!path.endsWith(".md")) continue;
+    const parts = path.split("/").filter(Boolean);
+    if (parts.length < 3) continue;
+    const root = parts[0];
+    const dir = `${root}/${parts[1]}`;
+    const filename = parts.slice(2).join("/");
+    if (root === "posts" || root === "pages") {
+      const list = postGroups.get(dir) ?? [];
+      list.push({ filename, raw });
+      postGroups.set(dir, list);
+    } else if (root === "moments") {
+      const list = momentGroups.get(dir) ?? [];
+      list.push({ filename, raw });
+      momentGroups.set(dir, list);
+    }
+  }
+
+  const posts: PrebuiltFeedSeed[] = [];
+  const pages: PrebuiltFeedSeed[] = [];
+
+  for (const [baseDir, groupFiles] of [...postGroups.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+    const parsedFiles = groupFiles
+      .map((f) => ({ filename: f.filename, ...parseFrontmatter(f.raw) }))
+      .sort((a, b) =>
+        a.filename === "index.md" ? -1 : b.filename === "index.md" ? 1 : a.filename.localeCompare(b.filename),
+      );
+
+    const primary = parsedFiles[0];
+    if (!primary) continue;
+    const d = primary.data;
+    const isPage = baseDir.startsWith("pages/") || d.type === "page";
+    const folderSlug = baseDir.split("/")[1] ?? "";
+    const slug = typeof d.slug === "string" && d.slug ? d.slug : folderSlug;
+    const id = typeof d.id === "string" && d.id ? d.id : `${isPage ? "page" : "post"}-${slug}`;
+    const status =
+      d.status === "draft" || d.status === "archived" || d.status === "published" ? d.status : "published";
+
+    const translations: PrebuiltTranslationSeed[] = parsedFiles.map((pf) => {
+      const locale =
+        typeof pf.data.locale === "string" && pf.data.locale
+          ? pf.data.locale
+          : (extractLocaleFromFilename(pf.filename) ?? "zh-CN");
+      return {
+        locale,
+        title: typeof pf.data.title === "string" ? pf.data.title : slug,
+        summary: typeof pf.data.summary === "string" ? pf.data.summary : "",
+        content: pf.body,
+        compiled: compiledMap[`${baseDir}/${pf.filename}`]!,
+        ...(typeof pf.data.sortOrder === "number" ? { sortOrder: pf.data.sortOrder } : {}),
+      };
+    });
+
+    const createdAt = typeof d.createdAt === "string" ? d.createdAt : "2026-01-01T00:00:00.000Z";
+    const updatedAt = typeof d.updatedAt === "string" ? d.updatedAt : createdAt;
+    const publishedAt = typeof d.publishedAt === "string" ? d.publishedAt : createdAt;
+
+    const item: PrebuiltFeedSeed = {
+      id,
+      type: isPage ? "page" : "post",
+      slug,
+      title: translations[0]?.title ?? slug,
+      summary: translations[0]?.summary ?? "",
+      content: translations[0]?.content ?? "",
+      status,
+      listed: typeof d.listed === "boolean" ? d.listed : true,
+      pinned: typeof d.pinned === "boolean" ? d.pinned : false,
+      cover: typeof d.cover === "string" ? d.cover : null,
+      tags: Array.isArray(d.tags) ? d.tags.map((t) => String(t).trim()).filter(Boolean) : [],
+      translations,
+      createdAt,
+      updatedAt,
+      publishedAt,
+      baseDir,
+    };
+    if (isPage) pages.push(item);
+    else posts.push(item);
+  }
+
+  posts.sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.createdAt.localeCompare(a.createdAt));
+
+  const moments: PrebuiltMomentSeed[] = [];
+  for (const [baseDir, groupFiles] of [...momentGroups.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+    const parsedFiles = groupFiles
+      .map((f) => ({ filename: f.filename, ...parseFrontmatter(f.raw) }))
+      .sort((a, b) =>
+        a.filename === "index.md" ? -1 : b.filename === "index.md" ? 1 : a.filename.localeCompare(b.filename),
+      );
+    const primary = parsedFiles[0];
+    if (!primary) continue;
+    const d = primary.data;
+    const translations: Record<string, string> = {};
+    const compiledTranslations: Record<string, PrecompiledMarkdown> = {};
+    for (const pf of parsedFiles.slice(1)) {
+      const loc =
+        (typeof pf.data.locale === "string" && pf.data.locale) ||
+        extractLocaleFromFilename(pf.filename);
+      if (loc && pf.body.trim()) {
+        translations[loc] = pf.body;
+        const precompiled = compiledMap[`${baseDir}/${pf.filename}`];
+        if (precompiled) {
+          compiledTranslations[loc] = precompiled;
+        }
+      }
+    }
+    const createdAt = typeof d.createdAt === "string" ? d.createdAt : "2026-01-01T00:00:00.000Z";
+    moments.push({
+      id: typeof d.id === "string" && d.id ? d.id : `moment-${baseDir.split("/")[1] ?? moments.length + 1}`,
+      content: primary.body,
+      compiled: compiledMap[`${baseDir}/${primary.filename}`]!,
+      translations,
+      compiledTranslations,
+      mediaUrls: Array.isArray(d.media) ? d.media.map((u) => String(u).trim()).filter(Boolean) : [],
+      createdAt,
+      updatedAt: typeof d.updatedAt === "string" ? d.updatedAt : createdAt,
+      baseDir,
+    });
+  }
+  moments.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+
   return {
     version: "rin-export-v2",
     generatedAt: new Date().toISOString(),
-    files,
+    contentHash: computeContentHash(files, images),
+    defaultPasswordHash: await hashPassword("demo1234"),
+    footerHtml: renderMarkdownEdgeFallback(DEMO_FOOTER_MD).renderedHtml,
+    posts,
+    pages,
+    moments,
+    comments: JSON.parse(files["comments.json"] ?? "[]") as unknown[],
+    friends: JSON.parse(files["friends.json"] ?? "[]") as unknown[],
     images,
-    compiled,
   };
 }
 
@@ -170,6 +432,6 @@ if (import.meta.main) {
   const manifest = await buildSeedManifest(rootDir);
   writeFileSync(outPath, `${JSON.stringify(manifest)}\n`, "utf8");
   console.log(
-    `Built ${outPath}: ${Object.keys(manifest.files).length} text files, ${Object.keys(manifest.compiled).length} compiled md, ${Object.keys(manifest.images).length} images.`,
+    `Built ${outPath}: ${manifest.posts.length} posts, ${manifest.pages.length} pages, ${manifest.moments.length} moments, ${Object.keys(manifest.images).length} images.`,
   );
 }
