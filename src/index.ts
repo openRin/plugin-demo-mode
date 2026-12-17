@@ -199,9 +199,9 @@ const plugin: ServerPluginDefinition = {
 
     ctx.inject(["internalFetch"], (fetchCtx) => {
       internalFetchFn = fetchCtx.require("internalFetch") as DemoInternalFetch;
-      return () => {
+      fetchCtx.onDispose(() => {
         internalFetchFn = null;
-      };
+      });
     });
 
     ctx.onDispose(
