@@ -38,7 +38,7 @@ const RESET_TABLES_IN_ORDER = [
 const PLUGIN_ID = "demo-mode";
 const MEDIA_MANIFEST_KEY = "media_manifest";
 const MAX_BATCH_STATEMENTS = 40;
-const MAX_BATCH_PAYLOAD_CHARS = 220_000;
+const MAX_BATCH_PAYLOAD_CHARS = 350_000;
 
 const passwordHashCache = new Map<string, string>();
 let cachedFooterHtml: string | null = null;

@@ -3,6 +3,7 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { RinD1Database, RinD1PreparedStatement } from "@openrin/contracts";
+import { RENDER_VERSION } from "@openrin/markdown/edge";
 import { getDemoSeedArchive } from "../data.ts";
 import { demoApiMiddleware } from "../guard.ts";
 import plugin, { createDemoApiRoutes } from "../index.ts";
@@ -277,6 +278,18 @@ describe("@openrin/plugin-demo-mode", () => {
       )
       .get() as { c: number };
     expect(translationStats.c).toBe(38);
+
+    const staleRenderCount = sqlite
+      .query(
+        `SELECT COUNT(*) AS c FROM entry_translations WHERE render_mode = 'edge-fallback' OR render_version < ${RENDER_VERSION}`,
+      )
+      .get() as { c: number };
+    expect(staleRenderCount.c).toBe(0);
+
+    const katexCount = sqlite
+      .query("SELECT COUNT(*) AS c FROM entry_translations WHERE rendered_html LIKE '%class=\"katex\"%'")
+      .get() as { c: number };
+    expect(katexCount.c).toBeGreaterThanOrEqual(4);
 
     const longPosts = sqlite
       .query(
