@@ -1,6 +1,9 @@
 import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import type { RinD1Database, RinD1PreparedStatement } from "@openrin/contracts";
+import { getDemoSeedArchive } from "../data.ts";
 import { demoApiMiddleware } from "../guard.ts";
 import plugin, { createDemoApiRoutes } from "../index.ts";
 import { resetDemoDatabase, seedDemoIfUninitialized } from "../seed.ts";
@@ -107,8 +110,37 @@ CREATE TABLE entry_stats (
   hll_data TEXT DEFAULT '' NOT NULL,
   updated_at TEXT DEFAULT '' NOT NULL
 );
-CREATE TABLE media_variants (id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL);
-CREATE TABLE media_assets (id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL);
+CREATE TABLE media_assets (
+  id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+  key TEXT NOT NULL UNIQUE,
+  url TEXT NOT NULL,
+  mime_type TEXT NOT NULL,
+  size_bytes INTEGER NOT NULL,
+  storage_backend TEXT DEFAULT 'r2' NOT NULL,
+  uploader_id INTEGER,
+  created_at TEXT DEFAULT '' NOT NULL,
+  width INTEGER,
+  height INTEGER
+);
+CREATE TABLE media_variants (
+  id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+  asset_id INTEGER NOT NULL,
+  preset TEXT NOT NULL,
+  width INTEGER NOT NULL,
+  height INTEGER NOT NULL,
+  key TEXT NOT NULL,
+  url TEXT NOT NULL,
+  mime_type TEXT NOT NULL,
+  size_bytes INTEGER NOT NULL,
+  created_at TEXT DEFAULT '' NOT NULL
+);
+CREATE TABLE plugin_kv (
+  plugin_id TEXT NOT NULL,
+  key TEXT NOT NULL,
+  value_json TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (plugin_id, key)
+);
 CREATE TABLE analytics_buckets (id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL);
 CREATE TABLE site_settings (
   key TEXT PRIMARY KEY NOT NULL,
@@ -153,12 +185,61 @@ function createMockD1(sqlite: Database): RinD1Database {
 }
 
 describe("@openrin/plugin-demo-mode", () => {
-  test("seeds idempotently via POST /seed, resets via onScheduled, and bumps cache.epoch", async () => {
+  test("seeds rin-export-v2 archive, syncs media via /media, and preserves plugin_kv across resets", async () => {
     const sqlite = new Database(":memory:");
     sqlite.exec(SCHEMA_SQL);
     const db = createMockD1(sqlite);
 
-    const routes = createDemoApiRoutes();
+    let nextAssetId = 1;
+    const routes = createDemoApiRoutes({
+      getInternalFetch: () => async (req) => {
+        const mwRes = await demoApiMiddleware(
+          {
+            req: {
+              method: req.method,
+              url: req.url,
+              raw: req,
+              header: (name: string) => req.headers.get(name) ?? undefined,
+            },
+            json: (data: unknown, status = 200) =>
+              new Response(JSON.stringify(data), { status }),
+          } as never,
+          async () => {},
+        );
+        if (mwRes instanceof Response) return mwRes;
+
+        const form = await req.formData();
+        const file = form.get("file") as File;
+        const id = nextAssetId++;
+        const key = `uploads/2026/06/asset-${id}-${file.name}`;
+        return new Response(
+          JSON.stringify({
+            item: {
+              id,
+              key,
+              url: `/blob/${key}`,
+              mimeType: file.type,
+              sizeBytes: file.size,
+              width: Number(form.get("width") ?? 1440),
+              height: Number(form.get("height") ?? 960),
+              variants: [
+                {
+                  preset: "md",
+                  width: 768,
+                  height: 512,
+                  key: `_variants/${key}/md.webp`,
+                  url: `/blob/_variants/${key}/md.webp`,
+                  mimeType: "image/webp",
+                  sizeBytes: 12345,
+                },
+              ],
+            },
+          }),
+          { status: 201, headers: { "Content-Type": "application/json" } },
+        );
+      },
+    });
+
     const firstRes = await routes.request("/seed", { method: "POST" }, { DB: db });
     expect(firstRes.status).toBe(201);
     expect(await firstRes.json()).toEqual({ seeded: true, cacheEpoch: 1 });
@@ -170,7 +251,101 @@ describe("@openrin/plugin-demo-mode", () => {
     const postCount = sqlite
       .query("SELECT COUNT(*) AS c FROM entries WHERE type = 'post'")
       .get() as { c: number };
-    expect(postCount.c).toBe(4);
+    expect(postCount.c).toBe(18);
+
+    const pageCount = sqlite
+      .query("SELECT COUNT(*) AS c FROM entries WHERE type = 'page'")
+      .get() as { c: number };
+    expect(pageCount.c).toBe(1);
+
+    const translationStats = sqlite
+      .query(
+        "SELECT COUNT(*) AS c FROM entry_translations WHERE locale IN ('zh-CN', 'en') AND length(trim(title)) > 0 AND length(trim(summary)) > 0 AND length(trim(rendered_html)) > 0",
+      )
+      .get() as { c: number };
+    expect(translationStats.c).toBe(38);
+
+    const longPosts = sqlite
+      .query(
+        "SELECT COUNT(*) AS c FROM entry_translations WHERE locale = 'zh-CN' AND length(content_md) >= 8000",
+      )
+      .get() as { c: number };
+    expect(longPosts.c).toBeGreaterThanOrEqual(4);
+
+    const yearSpan = sqlite
+      .query("SELECT COUNT(DISTINCT substr(published_at, 1, 4)) AS c FROM entries WHERE type = 'post'")
+      .get() as { c: number };
+    expect(yearSpan.c).toBeGreaterThanOrEqual(2);
+
+    const commentStats = sqlite
+      .query(
+        "SELECT COUNT(*) AS total, COUNT(DISTINCT entry_id) AS entries, SUM(CASE WHEN parent_id IS NOT NULL THEN 1 ELSE 0 END) AS replies FROM comments",
+      )
+      .get() as { total: number; entries: number; replies: number };
+    expect(commentStats.total).toBe(8);
+    expect(commentStats.entries).toBeGreaterThanOrEqual(5);
+    expect(commentStats.replies).toBeGreaterThanOrEqual(3);
+
+    // Reject unknown archivePath and bad sha256
+    const badPathForm = new FormData();
+    badPathForm.append("archivePath", "posts/nonexistent/cover.jpg");
+    badPathForm.append("file", new File([new Uint8Array([1, 2, 3])], "cover.jpg", { type: "image/jpeg" }));
+    const badPathRes = await routes.request(
+      "/media",
+      { method: "POST", body: badPathForm },
+      { DB: db },
+    );
+    expect(badPathRes.status).toBe(400);
+
+    const contentRoot = join(import.meta.dir, "../../content");
+    const archive = getDemoSeedArchive();
+    const firstImgPath = Object.keys(archive.images)[0]!;
+    const badHashForm = new FormData();
+    badHashForm.append("archivePath", firstImgPath);
+    badHashForm.append("file", new File([new Uint8Array([9, 9, 9])], "cover.jpg", { type: "image/jpeg" }));
+    const badHashRes = await routes.request(
+      "/media",
+      { method: "POST", body: badHashForm },
+      { DB: db },
+    );
+    expect(badHashRes.status).toBe(400);
+
+    // Upload all 31 archive images through POST /media
+    for (const [archivePath, spec] of Object.entries(archive.images)) {
+      const bytes = readFileSync(join(contentRoot, archivePath));
+      const form = new FormData();
+      form.append("archivePath", archivePath);
+      form.append("file", new File([bytes], archivePath.split("/").pop()!, { type: spec.mimeType }));
+      const res = await routes.request("/media", { method: "POST", body: form }, { DB: db });
+      expect(res.status).toBe(201);
+    }
+
+    // Re-seeding detects updated media_manifest fingerprint and rewrites all /blob/ URLs
+    const afterMediaSeed = await routes.request("/seed", { method: "POST" }, { DB: db });
+    expect(afterMediaSeed.status).toBe(201);
+    expect(await afterMediaSeed.json()).toEqual({ seeded: true, cacheEpoch: 2 });
+
+    const coverStats = sqlite
+      .query(
+        "SELECT COUNT(*) AS c FROM entries WHERE type = 'post' AND cover_image LIKE '/blob/%'",
+      )
+      .get() as { c: number };
+    expect(coverStats.c).toBe(18);
+
+    const inlineImgStats = sqlite
+      .query("SELECT COUNT(*) AS c FROM entry_translations WHERE rendered_html LIKE '%<img %src=\"/blob/%'")
+      .get() as { c: number };
+    expect(inlineImgStats.c).toBeGreaterThanOrEqual(16);
+
+    const momentMediaStats = sqlite
+      .query("SELECT COUNT(*) AS c FROM moments WHERE media_json LIKE '%/blob/%'")
+      .get() as { c: number };
+    expect(momentMediaStats.c).toBe(4);
+
+    const assetCount = sqlite.query("SELECT COUNT(*) AS c FROM media_assets").get() as { c: number };
+    expect(assetCount.c).toBe(31);
+    const variantCount = sqlite.query("SELECT COUNT(*) AS c FROM media_variants").get() as { c: number };
+    expect(variantCount.c).toBe(31);
 
     const activeThemeRow = sqlite
       .query("SELECT value_json FROM site_settings WHERE key = 'theme.active'")
@@ -188,12 +363,14 @@ describe("@openrin/plugin-demo-mode", () => {
     const epochRow = sqlite
       .query("SELECT value_json FROM site_settings WHERE key = 'cache.epoch'")
       .get() as { value_json: string };
-    expect(JSON.parse(epochRow.value_json)).toBe(2);
+    expect(JSON.parse(epochRow.value_json)).toBe(3);
+
+    // plugin_kv survives reset and restores all 31 media_assets & /blob/ covers
+    const restoredAssets = sqlite.query("SELECT COUNT(*) AS c FROM media_assets").get() as { c: number };
+    expect(restoredAssets.c).toBe(31);
 
     const directSeed = await seedDemoIfUninitialized(db, {});
     expect(directSeed).toEqual({ seeded: false });
-    const reset = await resetDemoDatabase(db, {});
-    expect(reset.cacheEpoch).toBe(3);
   });
 
   test("exposes /info route and blocks sensitive writes in apiMiddleware", async () => {
@@ -208,21 +385,26 @@ describe("@openrin/plugin-demo-mode", () => {
     });
 
     const mw = demoApiMiddleware;
-    const blockedReq = new Request("https://demo.openrin.org/api/v1/users", { method: "POST" });
-    const blockedRes = await mw(
-      {
-        req: {
-          method: "POST",
-          url: blockedReq.url,
-          raw: blockedReq,
-          header: () => "en",
-        },
-        json: (data: unknown, status = 200) =>
-          new Response(JSON.stringify(data), { status }),
-      } as never,
-      async () => {},
-    );
-    expect(blockedRes).toBeInstanceOf(Response);
-    expect((blockedRes as Response).status).toBe(403);
+    for (const url of [
+      "https://demo.openrin.org/api/v1/users",
+      "https://demo.openrin.org/api/v1/admin/media/upload",
+    ]) {
+      const blockedReq = new Request(url, { method: "POST" });
+      const blockedRes = await mw(
+        {
+          req: {
+            method: "POST",
+            url: blockedReq.url,
+            raw: blockedReq,
+            header: () => "en",
+          },
+          json: (data: unknown, status = 200) =>
+            new Response(JSON.stringify(data), { status }),
+        } as never,
+        async () => {},
+      );
+      expect(blockedRes).toBeInstanceOf(Response);
+      expect((blockedRes as Response).status).toBe(403);
+    }
   });
 });

@@ -10,6 +10,7 @@
     "./admin": "./src/admin.ts"
   },
   "scripts": {
+    "build:content": "bun scripts/build-seed-manifest.ts",
     "check": "tsc --noEmit",
     "test": "bun test"
   },

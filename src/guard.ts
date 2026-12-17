@@ -47,8 +47,14 @@ function forbiddenJson(
   );
 }
 
+export const allowedInternalDemoRequests = new WeakSet<Request>();
+
+export function allowInternalDemoRequest(req: Request): void {
+  allowedInternalDemoRequests.add(req);
+}
+
 export const demoApiMiddleware: MiddlewareHandler = async (c, next) => {
-  if (READ_METHODS.has(c.req.method)) {
+  if (allowedInternalDemoRequests.has(c.req.raw) || READ_METHODS.has(c.req.method)) {
     await next();
     return;
   }

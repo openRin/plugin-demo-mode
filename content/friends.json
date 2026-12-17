@@ -1,0 +1,42 @@
+[
+  {
+    "name": "山风笔记",
+    "desc": "写点后端架构、数据库内核与周末徒步见闻",
+    "avatar": "",
+    "url": "https://shanfeng.example.com",
+    "sortOrder": 1,
+    "status": "approved"
+  },
+  {
+    "name": "Pixel & Grain",
+    "desc": "胶片暗房、老镜头拆修与独立游戏评测",
+    "avatar": "",
+    "url": "https://pixelgrain.example.com",
+    "sortOrder": 2,
+    "status": "approved"
+  },
+  {
+    "name": "半夜食堂",
+    "desc": "一个人的菜谱、锅具折腾与便利店观察",
+    "avatar": "",
+    "url": "https://midnightkitchen.example.com",
+    "sortOrder": 3,
+    "status": "approved"
+  },
+  {
+    "name": "Lin's Field Notes",
+    "desc": "编译原理、前端工具链与英文技术随笔",
+    "avatar": "",
+    "url": "https://linfields.example.com",
+    "sortOrder": 4,
+    "status": "approved"
+  },
+  {
+    "name": "旧网页博物馆",
+    "desc": "收集还能打开的九十年代个人主页与 Web 考古",
+    "avatar": "",
+    "url": "https://oldweb.example.com",
+    "sortOrder": 5,
+    "status": "approved"
+  }
+]

@@ -2,7 +2,14 @@ import { BUILTIN_FEATURE_MANIFESTS, type RinD1Database } from "@openrin/contract
 import { renderMarkdownEdgeFallback } from "@openrin/markdown/edge";
 import { getDemoCredentials } from "./config.ts";
 import { generateOpaqueToken, hashPassword } from "./crypto.ts";
-import { DEMO_ENTRIES, DEMO_FRIENDS, DEMO_MOMENTS, DEMO_SITE_CONFIG } from "./data.ts";
+import {
+  DEMO_SITE_CONFIG,
+  type DemoCommentSeed,
+  type DemoMediaManifestEntry,
+  getDemoSeedData,
+  resolveRelativeArchivePath,
+  rewriteMarkdownImageRefs,
+} from "./data.ts";
 
 const RESET_TABLES_IN_ORDER = [
   "entries_fts",
@@ -24,9 +31,8 @@ const RESET_TABLES_IN_ORDER = [
   "site_settings",
 ] as const;
 
-function daysAgoIso(daysAgo: number): string {
-  return new Date(Date.now() - daysAgo * 86_400_000).toISOString();
-}
+const PLUGIN_ID = "demo-mode";
+const MEDIA_MANIFEST_KEY = "media_manifest";
 
 function slugifyTag(raw: string): string {
   const normalized = raw
@@ -37,6 +43,14 @@ function slugifyTag(raw: string): string {
     .replace(/-+/g, "-")
     .replace(/^-|-$/g, "");
   return normalized || "tag";
+}
+
+function deterministicPv(slug: string): number {
+  let h = 5381;
+  for (let i = 0; i < slug.length; i++) {
+    h = (Math.imul(h, 33) ^ slug.charCodeAt(i)) >>> 0;
+  }
+  return 140 + (h % 1650);
 }
 
 function defaultModulesState(): Record<string, boolean> {
@@ -60,6 +74,60 @@ async function readCurrentEpoch(db: RinD1Database): Promise<number> {
   }
 }
 
+export async function readMediaManifest(
+  db: RinD1Database,
+): Promise<Record<string, DemoMediaManifestEntry>> {
+  try {
+    const row = await db
+      .prepare("SELECT value_json FROM plugin_kv WHERE plugin_id = ? AND key = ? LIMIT 1")
+      .bind(PLUGIN_ID, MEDIA_MANIFEST_KEY)
+      .first<{ value_json?: string }>();
+    if (!row?.value_json) return {};
+    const parsed = JSON.parse(row.value_json) as unknown;
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? (parsed as Record<string, DemoMediaManifestEntry>)
+      : {};
+  } catch {
+    return {};
+  }
+}
+
+export async function writeMediaManifestEntry(
+  db: RinD1Database,
+  entry: DemoMediaManifestEntry,
+): Promise<Record<string, DemoMediaManifestEntry>> {
+  const current = await readMediaManifest(db);
+  const next: Record<string, DemoMediaManifestEntry> = {
+    ...current,
+    [entry.archivePath]: entry,
+  };
+  const nowIso = new Date().toISOString();
+  await db
+    .prepare(
+      "INSERT INTO plugin_kv (plugin_id, key, value_json, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(plugin_id, key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at",
+    )
+    .bind(PLUGIN_ID, MEDIA_MANIFEST_KEY, JSON.stringify(next), nowIso)
+    .run();
+  return next;
+}
+
+export function computeSeedFingerprint(
+  contentHash: string,
+  mediaManifest: Record<string, DemoMediaManifestEntry>,
+): string {
+  const mediaPart = Object.values(mediaManifest)
+    .sort((a, b) => a.archivePath.localeCompare(b.archivePath))
+    .map((m) => `${m.archivePath}:${m.sha256}:${m.url}:${m.variants.length}`)
+    .join("|");
+  let h = 2166136261;
+  const input = `${contentHash}#${mediaPart}`;
+  for (let i = 0; i < input.length; i++) {
+    h ^= input.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return `${contentHash}:${(h >>> 0).toString(16).padStart(8, "0")}`;
+}
+
 export async function resetDemoDatabase(
   db: RinD1Database,
   env: Record<string, unknown>,
@@ -71,6 +139,10 @@ export async function resetDemoDatabase(
   const passwordHash = await hashPassword(creds.password);
   const rawJwtSecret = typeof env.JWT_SECRET === "string" ? env.JWT_SECRET : "";
   const signingSecret = rawJwtSecret.length >= 16 ? rawJwtSecret : generateOpaqueToken(32);
+
+  const seedData = getDemoSeedData();
+  const mediaManifest = await readMediaManifest(db);
+  const seedFingerprint = computeSeedFingerprint(seedData.contentHash, mediaManifest);
 
   await db.batch(RESET_TABLES_IN_ORDER.map((table) => db.prepare(`DELETE FROM ${table}`)));
 
@@ -94,6 +166,53 @@ export async function resetDemoDatabase(
     throw new Error("Failed to seed demo admin user");
   }
 
+  const mediaUrlMap = new Map<string, string>();
+  for (const entry of Object.values(mediaManifest)) {
+    const spec = seedData.images[entry.archivePath];
+    if (!spec || spec.sha256 !== entry.sha256) continue;
+    const insertedAsset = await db
+      .prepare(
+        "INSERT INTO media_assets (key, url, mime_type, size_bytes, storage_backend, uploader_id, created_at, width, height) VALUES (?, ?, ?, ?, 'r2', ?, ?, ?, ?) RETURNING id",
+      )
+      .bind(
+        entry.key,
+        entry.url,
+        entry.mimeType,
+        entry.sizeBytes,
+        authorId,
+        nowIso,
+        entry.width ?? spec.width,
+        entry.height ?? spec.height,
+      )
+      .all<{ id: number }>();
+
+    const assetId = insertedAsset.results?.[0]?.id;
+    if (!assetId) continue;
+    mediaUrlMap.set(entry.archivePath, entry.url);
+
+    if (entry.variants.length > 0) {
+      await db.batch(
+        entry.variants.map((variant) =>
+          db
+            .prepare(
+              "INSERT INTO media_variants (asset_id, preset, width, height, key, url, mime_type, size_bytes, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            )
+            .bind(
+              assetId,
+              variant.preset,
+              variant.width,
+              variant.height,
+              variant.key,
+              variant.url,
+              variant.mimeType,
+              variant.sizeBytes,
+              nowIso,
+            ),
+        ),
+      );
+    }
+  }
+
   const rawThemeOverride =
     typeof env.RIN_DEMO_THEME === "string" ? env.RIN_DEMO_THEME.trim() : "";
   const activeThemeId = rawThemeOverride || DEMO_SITE_CONFIG.activeThemeId;
@@ -115,6 +234,7 @@ export async function resetDemoDatabase(
     ["modules.states", defaultModulesState(), 1],
     ["cache.epoch", nextEpoch, 1],
     ["auth.signing_secret", signingSecret, 0],
+    ["demo.seed_fingerprint", seedFingerprint, 0],
   ];
 
   await db.batch(
@@ -127,35 +247,44 @@ export async function resetDemoDatabase(
     ),
   );
 
-  let welcomeEntryId: number | null = null;
-  for (const entry of DEMO_ENTRIES) {
-    const publishedAt = daysAgoIso(entry.daysAgo);
+  const entryIdBySlug = new Map<string, number>();
+  const allEntries = [...seedData.posts, ...seedData.pages];
+  for (const entry of allEntries) {
+    const resolvedCoverPath = resolveRelativeArchivePath(entry.baseDir, entry.cover);
+    const coverImage = resolvedCoverPath
+      ? (mediaUrlMap.get(resolvedCoverPath) ?? null)
+      : entry.cover;
+
     const inserted = await db
       .prepare(
-        "INSERT INTO entries (slug, type, status, author_id, cover_image, pinned, listed, published_at, created_at, updated_at) VALUES (?, ?, 'published', ?, NULL, ?, ?, ?, ?, ?) RETURNING id",
+        "INSERT INTO entries (slug, type, status, author_id, cover_image, pinned, listed, published_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
       )
       .bind(
         entry.slug,
         entry.type,
+        entry.status,
         authorId,
+        coverImage,
         entry.pinned ? 1 : 0,
         entry.listed ? 1 : 0,
-        publishedAt,
-        publishedAt,
-        publishedAt,
+        entry.publishedAt,
+        entry.createdAt,
+        entry.updatedAt,
       )
       .all<{ id: number }>();
 
     const entryId = inserted.results?.[0]?.id;
     if (!entryId) continue;
-    if (entry.slug === "welcome-to-rin") {
-      welcomeEntryId = entryId;
-    }
+    entryIdBySlug.set(entry.slug, entryId);
 
-    const compiled = entry.translations.map((tr) => ({
-      ...tr,
-      compiled: renderMarkdownEdgeFallback(tr.contentMd),
-    }));
+    const compiled = entry.translations.map((tr) => {
+      const contentMd = rewriteMarkdownImageRefs(tr.content, entry.baseDir, mediaUrlMap);
+      return {
+        ...tr,
+        contentMd,
+        compiled: renderMarkdownEdgeFallback(contentMd),
+      };
+    });
 
     const stmts = [
       ...compiled.map((item, idx) =>
@@ -175,8 +304,8 @@ export async function resetDemoDatabase(
             item.compiled.renderVersion,
             item.compiled.renderMode,
             item.compiled.plainText,
-            idx,
-            publishedAt,
+            item.sortOrder ?? idx,
+            entry.updatedAt,
           ),
       ),
       ...entry.tags.flatMap((tagName) => {
@@ -186,12 +315,12 @@ export async function resetDemoDatabase(
             .prepare(
               "INSERT INTO tags (slug, name, created_at) VALUES (?, ?, ?) ON CONFLICT(slug) DO NOTHING",
             )
-            .bind(tagSlug, tagName, publishedAt),
+            .bind(tagSlug, tagName, entry.publishedAt),
           db
             .prepare(
               "INSERT OR IGNORE INTO entry_tags (entry_id, tag_id, created_at) SELECT ?, id, ? FROM tags WHERE slug = ?",
             )
-            .bind(entryId, publishedAt, tagSlug),
+            .bind(entryId, entry.publishedAt, tagSlug),
         ];
       }),
       ...compiled.map((item) =>
@@ -205,36 +334,54 @@ export async function resetDemoDatabase(
         .prepare(
           "INSERT INTO entry_stats (entry_id, pv, hll_data, updated_at) VALUES (?, ?, '', ?)",
         )
-        .bind(entryId, entry.pv, nowIso),
+        .bind(entryId, deterministicPv(entry.slug), nowIso),
     ];
 
     await db.batch(stmts);
   }
 
-  const momentStmts = DEMO_MOMENTS.map((moment) => {
-    const ts = daysAgoIso(moment.daysAgo);
-    const zhCompiled = renderMarkdownEdgeFallback(moment.contentMd);
-    const enCompiled = renderMarkdownEdgeFallback(moment.enContentMd);
-    const translations = {
-      en: { contentMd: moment.enContentMd, renderedHtml: enCompiled.renderedHtml },
-    };
+  const momentStmts = seedData.moments.map((moment) => {
+    const zhCompiled = renderMarkdownEdgeFallback(moment.content);
+    const translations: Record<string, { contentMd: string; renderedHtml: string }> = {};
+    for (const [loc, md] of Object.entries(moment.translations)) {
+      translations[loc] = {
+        contentMd: md,
+        renderedHtml: renderMarkdownEdgeFallback(md).renderedHtml,
+      };
+    }
+    const resolvedMedia = moment.mediaUrls
+      .map((ref) => {
+        const archivePath = resolveRelativeArchivePath(moment.baseDir, ref);
+        return archivePath ? mediaUrlMap.get(archivePath) : ref;
+      })
+      .filter((u): u is string => Boolean(u));
+
     return db
       .prepare(
-        "INSERT INTO moments (author_id, content_md, rendered_html, media_json, translations_json, created_at, updated_at) VALUES (?, ?, ?, '[]', ?, ?, ?)",
+        "INSERT INTO moments (author_id, content_md, rendered_html, media_json, translations_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
       )
-      .bind(authorId, moment.contentMd, zhCompiled.renderedHtml, JSON.stringify(translations), ts, ts);
+      .bind(
+        authorId,
+        moment.content,
+        zhCompiled.renderedHtml,
+        JSON.stringify(resolvedMedia),
+        JSON.stringify(translations),
+        moment.createdAt,
+        moment.updatedAt,
+      );
   });
 
-  const friendStmts = DEMO_FRIENDS.map((friend) =>
+  const friendStmts = seedData.friends.map((friend) =>
     db
       .prepare(
-        "INSERT INTO friends (name, description, avatar_url, site_url, rss_url, user_id, status, health_status, last_checked_at, sort_order, created_at, updated_at) VALUES (?, ?, ?, ?, NULL, NULL, 'approved', 'healthy', ?, ?, ?, ?)",
+        "INSERT INTO friends (name, description, avatar_url, site_url, rss_url, user_id, status, health_status, last_checked_at, sort_order, created_at, updated_at) VALUES (?, ?, ?, ?, NULL, NULL, ?, 'healthy', ?, ?, ?, ?)",
       )
       .bind(
         friend.name,
-        friend.description,
-        friend.avatarUrl,
-        friend.siteUrl,
+        friend.desc,
+        friend.avatar,
+        friend.url,
+        friend.status ?? "approved",
         nowIso,
         friend.sortOrder,
         nowIso,
@@ -242,38 +389,75 @@ export async function resetDemoDatabase(
       ),
   );
 
-  await db.batch([...momentStmts, ...friendStmts]);
+  if (momentStmts.length > 0 || friendStmts.length > 0) {
+    await db.batch([...momentStmts, ...friendStmts]);
+  }
 
-  if (welcomeEntryId) {
-    const c1 = await db
-      .prepare(
-        "INSERT INTO comments (entry_id, user_id, parent_id, guest_name, guest_email, guest_website, content, status, created_at, updated_at) VALUES (?, NULL, NULL, ?, '', ?, ?, 'approved', ?, ?) RETURNING id",
-      )
-      .bind(
-        welcomeEntryId,
-        "Visitor",
-        "https://openrin.org",
-        "界面很清爽，准备在 Cloudflare Workers 上部署一个试试！",
-        daysAgoIso(1),
-        daysAgoIso(1),
-      )
-      .all<{ id: number }>();
+  const resolvedComments = seedData.comments
+    .map((comment) => ({
+      comment,
+      entryId: entryIdBySlug.get(comment.entrySlug),
+    }))
+    .filter((item): item is { comment: DemoCommentSeed; entryId: number } => Boolean(item.entryId));
 
-    const parentId = c1.results?.[0]?.id ?? null;
-    if (parentId) {
-      await db
-        .prepare(
-          "INSERT INTO comments (entry_id, user_id, parent_id, guest_name, guest_email, guest_website, content, status, created_at, updated_at) VALUES (?, ?, ?, '', '', '', ?, 'approved', ?, ?)",
-        )
-        .bind(
-          welcomeEntryId,
-          authorId,
-          parentId,
-          "欢迎试用！只需 Worker + D1 免费版即可一键部署。",
-          nowIso,
-          nowIso,
-        )
-        .run();
+  const topLevel = resolvedComments.filter((item) => item.comment.parentId === null);
+  const replies = resolvedComments.filter((item) => item.comment.parentId !== null);
+  const commentIdMap = new Map<number, number>();
+
+  if (topLevel.length > 0) {
+    const insertedTop = await db.batch<{ id: number }>(
+      topLevel.map(({ comment, entryId }) => {
+        const isAuthor = comment.authorUsername === creds.username;
+        return db
+          .prepare(
+            "INSERT INTO comments (entry_id, user_id, parent_id, guest_name, guest_email, guest_website, content, status, created_at, updated_at) VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
+          )
+          .bind(
+            entryId,
+            isAuthor ? authorId : null,
+            isAuthor ? "" : (comment.guestName ?? ""),
+            isAuthor ? "" : (comment.guestEmail ?? ""),
+            isAuthor ? "" : (comment.guestWebsite ?? ""),
+            comment.content,
+            comment.status || "approved",
+            comment.createdAt,
+            comment.createdAt,
+          );
+      }),
+    );
+
+    topLevel.forEach(({ comment }, idx) => {
+      const dbId = insertedTop[idx]?.results?.[0]?.id;
+      if (dbId) commentIdMap.set(comment.id, dbId);
+    });
+  }
+
+  if (replies.length > 0) {
+    const replyStmts = replies.flatMap(({ comment, entryId }) => {
+      const parentDbId = comment.parentId !== null ? commentIdMap.get(comment.parentId) : undefined;
+      if (!parentDbId) return [];
+      const isAuthor = comment.authorUsername === creds.username;
+      return [
+        db
+          .prepare(
+            "INSERT INTO comments (entry_id, user_id, parent_id, guest_name, guest_email, guest_website, content, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+          )
+          .bind(
+            entryId,
+            isAuthor ? authorId : null,
+            parentDbId,
+            isAuthor ? "" : (comment.guestName ?? ""),
+            isAuthor ? "" : (comment.guestEmail ?? ""),
+            isAuthor ? "" : (comment.guestWebsite ?? ""),
+            comment.content,
+            comment.status || "approved",
+            comment.createdAt,
+            comment.createdAt,
+          ),
+      ];
+    });
+    if (replyStmts.length > 0) {
+      await db.batch(replyStmts);
     }
   }
 
@@ -284,13 +468,31 @@ export async function seedDemoIfUninitialized(
   db: RinD1Database,
   env: Record<string, unknown>,
 ): Promise<{ seeded: boolean; cacheEpoch?: number }> {
-  const row = await db
-    .prepare("SELECT value_json FROM site_settings WHERE key = ? LIMIT 1")
-    .bind("site.initialized")
-    .first<{ value_json?: string }>();
-  if (row?.value_json === "true") {
+  const seedData = getDemoSeedData();
+  const mediaManifest = await readMediaManifest(db);
+  const expectedFingerprint = computeSeedFingerprint(seedData.contentHash, mediaManifest);
+
+  let initialized = false;
+  let storedFingerprint = "";
+  try {
+    const rows = await db
+      .prepare("SELECT key, value_json FROM site_settings WHERE key IN ('site.initialized', 'demo.seed_fingerprint')")
+      .all<{ key: string; value_json: string }>();
+    for (const row of rows.results ?? []) {
+      if (row.key === "site.initialized") {
+        initialized = JSON.parse(row.value_json) === true;
+      } else if (row.key === "demo.seed_fingerprint") {
+        storedFingerprint = String(JSON.parse(row.value_json) ?? "");
+      }
+    }
+  } catch {
+    initialized = false;
+  }
+
+  if (initialized && storedFingerprint === expectedFingerprint) {
     return { seeded: false };
   }
-  const { cacheEpoch } = await resetDemoDatabase(db, env);
-  return { seeded: true, cacheEpoch };
+
+  const res = await resetDemoDatabase(db, env);
+  return { seeded: true, cacheEpoch: res.cacheEpoch };
 }

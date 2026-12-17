@@ -1,0 +1,101 @@
+[
+  {
+    "id": 1,
+    "feedId": 2,
+    "entrySlug": "piece-table-and-rope-text-buffers",
+    "parentId": null,
+    "guestName": "林致远",
+    "guestEmail": "zhiyuan@example.com",
+    "guestWebsite": "https://zhiyuan.example.com",
+    "content": "之前写一个小日志查看器也踩过直接 split(\"\\n\") 的坑，50MB 文件光建索引就卡了两秒。后来换成分块 Rope 加上每节点存换行计数，滚动瞬间丝滑了。",
+    "status": "approved",
+    "createdAt": "2026-06-13T09:15:00.000Z"
+  },
+  {
+    "id": 2,
+    "feedId": 2,
+    "entrySlug": "piece-table-and-rope-text-buffers",
+    "parentId": 1,
+    "authorUsername": "demo",
+    "guestName": "Rin Demo",
+    "guestEmail": "",
+    "guestWebsite": "",
+    "content": "确实，而且字符串数组在 GC 压力大的时候更难受。Piece Table 对 undo/redo 太友好了，只存操作描述就行。",
+    "status": "approved",
+    "createdAt": "2026-06-13T11:42:00.000Z"
+  },
+  {
+    "id": 3,
+    "feedId": 3,
+    "entrySlug": "roaring-bitmap-compressed-sets",
+    "parentId": null,
+    "guestName": "陈默",
+    "guestEmail": "mochen@example.com",
+    "guestWebsite": "",
+    "content": "4096 这个阈值算得真巧，恰好是 8KB。我们在用户标签交集查询里把普通位图换成 Roaring 之后，单机内存直接降了一个量级。",
+    "status": "approved",
+    "createdAt": "2026-06-08T16:20:00.000Z"
+  },
+  {
+    "id": 4,
+    "feedId": 3,
+    "entrySlug": "roaring-bitmap-compressed-sets",
+    "parentId": 3,
+    "authorUsername": "demo",
+    "guestName": "Rin Demo",
+    "guestEmail": "",
+    "guestWebsite": "",
+    "content": "对，如果业务里刚好还有连续号段（比如按天自增的 ID），加上 RunContainer 还能再省一截。",
+    "status": "approved",
+    "createdAt": "2026-06-08T18:05:00.000Z"
+  },
+  {
+    "id": 5,
+    "feedId": 8,
+    "entrySlug": "cooking-mapo-tofu",
+    "parentId": null,
+    "guestName": "小周",
+    "guestEmail": "zhou@example.com",
+    "guestWebsite": "",
+    "content": "电磁炉火力不够猛的时候，先把豆腐在盐水里煮两分钟这一步太救命了，不然一推锅就碎成豆腐脑。",
+    "status": "approved",
+    "createdAt": "2026-04-21T19:05:00.000Z"
+  },
+  {
+    "id": 6,
+    "feedId": 8,
+    "entrySlug": "cooking-mapo-tofu",
+    "parentId": 5,
+    "authorUsername": "demo",
+    "guestName": "Rin Demo",
+    "guestEmail": "",
+    "guestWebsite": "",
+    "content": "是的，盐水一烫还能去豆腥味，下锅后用锅铲背面轻轻推几下就行。",
+    "status": "approved",
+    "createdAt": "2026-04-21T20:10:00.000Z"
+  },
+  {
+    "id": 7,
+    "feedId": 10,
+    "entrySlug": "secondhand-olympus-om1",
+    "parentId": null,
+    "guestName": "老许",
+    "guestEmail": "xu@example.com",
+    "guestWebsite": "https://film.example.com",
+    "content": "OM-1 的取景器确实大得离谱，习惯之后再看别家的旁轴总觉得局促。电池盒漏液没伤到线路就算捡大漏了。",
+    "status": "approved",
+    "createdAt": "2026-03-23T14:30:00.000Z"
+  },
+  {
+    "id": 8,
+    "feedId": 1,
+    "entrySlug": "welcome-to-rin",
+    "parentId": null,
+    "guestName": "访客",
+    "guestEmail": "guest@example.com",
+    "guestWebsite": "",
+    "content": "刚进后台试了一下 Markdown 编辑器和媒体库缩略图，加载速度比想象中快很多，一小时重置一次的沙盒也很方便。",
+    "status": "approved",
+    "createdAt": "2026-06-15T09:00:00.000Z"
+  }
+]
