@@ -3,63 +3,8 @@ import { RinBadge, RinButton, RinCard, RinColumn, RinRow } from "@openrin/ui";
 import { Info, LogIn } from "lucide-vue-next";
 import { computed, defineComponent, h, onMounted, ref } from "vue";
 import { useRouter } from "vue-router";
-
-interface DemoInfoPayload {
-  enabled: boolean;
-  username: string;
-  password: string;
-  resetInterval: string;
-}
-
-function getDemoCopy(locale: string) {
-  const lower = locale.toLowerCase();
-  if (lower.startsWith("zh-tw") || lower.startsWith("zh-hk")) {
-    return {
-      title: "演示模式",
-      desc: "站點資料每小時自動重置。",
-      signInBtn: "一鍵登入演示後台",
-      signingIn: "登入中...",
-      loginFailed: "演示登入失敗，請稍後再試。",
-      username: "帳號",
-      password: "密碼",
-      badge: "演示模式 · 每小時重置",
-    };
-  }
-  if (lower.startsWith("zh")) {
-    return {
-      title: "演示模式",
-      desc: "站点数据每小时自动重置。",
-      signInBtn: "一键登录演示后台",
-      signingIn: "登录中...",
-      loginFailed: "演示登录失败，请稍后重试。",
-      username: "账号",
-      password: "密码",
-      badge: "演示模式 · 每小时重置",
-    };
-  }
-  if (lower.startsWith("ja")) {
-    return {
-      title: "デモモード",
-      desc: "データは1時間ごとに自動リセットされます。",
-      signInBtn: "デモ管理画面へワンクリックログイン",
-      signingIn: "ログイン中...",
-      loginFailed: "デモログインに失敗しました。",
-      username: "ユーザー名",
-      password: "パスワード",
-      badge: "デモ · 毎時リセット",
-    };
-  }
-  return {
-    title: "Demo Mode",
-    desc: "Site data resets automatically every hour.",
-    signInBtn: "One-Click Demo Sign In",
-    signingIn: "Signing in...",
-    loginFailed: "Demo sign-in failed. Please retry.",
-    username: "User",
-    password: "Pass",
-    badge: "Demo · Hourly reset",
-  };
-}
+import { type DemoInfoPayload, getDemoCopy } from "./admin-i18n.ts";
+import { createDemoSettingsSection } from "./DemoSettingsSection.ts";
 
 function createDemoOverlay(locale: { readonly value: string }) {
   return defineComponent({
@@ -236,6 +181,13 @@ const plugin: AdminPluginDefinition = {
       admin.addSlot("root:overlay", {
         id: "demo-mode:overlay",
         component: createDemoOverlay(admin.locale),
+      }),
+    );
+    ctx.onDispose(
+      admin.addSlot("settings:sections", {
+        id: "demo-mode:settings",
+        component: createDemoSettingsSection(admin.locale),
+        order: 15,
       }),
     );
   },

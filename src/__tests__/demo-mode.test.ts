@@ -373,6 +373,62 @@ describe("@openrin/plugin-demo-mode", () => {
     expect(directSeed).toEqual({ seeded: false });
   });
 
+  test("POST /rollback requires admin auth and restores demo data while preserving plugin_kv", async () => {
+    const sqlite = new Database(":memory:");
+    sqlite.exec(SCHEMA_SQL);
+    const db = createMockD1(sqlite);
+
+    // Build an app with middleware that injects user from x-test-role header
+    const routes = createDemoApiRoutes();
+    const { Router } = await import("@openrin/contracts");
+    const app = new Router();
+    app.use("*", async (c, next) => {
+      const role = c.req.header("x-test-role");
+      if (role) {
+        (c as unknown as { set: (k: string, v: unknown) => void }).set("user", { id: 1, role });
+      }
+      await next();
+    });
+    app.route("/", routes);
+
+    // 1. Unauthenticated -> 401
+    const unauthRes = await app.request("/rollback", { method: "POST" }, { DB: db });
+    expect(unauthRes.status).toBe(401);
+
+    // 2. Non-admin -> 403
+    const memberRes = await app.request(
+      "/rollback",
+      { method: "POST", headers: { "x-test-role": "member" } },
+      { DB: db },
+    );
+    expect(memberRes.status).toBe(403);
+
+    // 3. Seed first, mutate entries & site_settings, then rollback as admin -> 200
+    const seedRes = await app.request("/seed", { method: "POST" }, { DB: db });
+    expect(seedRes.status).toBe(201);
+
+    sqlite.exec("DELETE FROM entries WHERE slug = 'welcome-to-rin'");
+    sqlite.exec("UPDATE site_settings SET value_json = '\"Tampered\"' WHERE key = 'site.name'");
+
+    const rollbackRes = await app.request(
+      "/rollback",
+      { method: "POST", headers: { "x-test-role": "admin" } },
+      { DB: db },
+    );
+    expect(rollbackRes.status).toBe(200);
+    expect(await rollbackRes.json()).toEqual({ rolledBack: true, cacheEpoch: 2 });
+
+    const restoredWelcome = sqlite
+      .query("SELECT COUNT(*) AS c FROM entries WHERE slug = 'welcome-to-rin'")
+      .get() as { c: number };
+    expect(restoredWelcome.c).toBe(1);
+
+    const restoredName = sqlite
+      .query("SELECT value_json FROM site_settings WHERE key = 'site.name'")
+      .get() as { value_json: string };
+    expect(JSON.parse(restoredName.value_json)).toBe("Rin Demo");
+  });
+
   test("exposes /info route and blocks sensitive writes in apiMiddleware", async () => {
     const routes = createDemoApiRoutes();
     const infoRes = await routes.request("/info", undefined, { RIN_DEMO_USERNAME: "sandbox" });

@@ -65,6 +65,26 @@ export function createDemoApiRoutes(options: CreateDemoApiRoutesOptions = {}) {
     return c.json(res, res.seeded ? 201 : 200);
   });
 
+  app.post("/rollback", async (c) => {
+    const user = (c as unknown as { get?: (key: string) => unknown }).get?.("user") as
+      | { role?: string }
+      | null
+      | undefined;
+    if (!user) {
+      return c.json({ error: { code: "UNAUTHORIZED", message: "Authentication required" } }, 401);
+    }
+    if (user.role !== "admin") {
+      return c.json({ error: { code: "FORBIDDEN", message: "Admin permission required" } }, 403);
+    }
+    const env = (c.env ?? {}) as Record<string, unknown>;
+    const db = env.DB as RinD1Database | undefined;
+    if (!db) {
+      return c.json({ error: { code: "INTERNAL_ERROR", message: "Missing DB binding" } }, 500);
+    }
+    const res = await resetDemoDatabase(db, env);
+    return c.json({ rolledBack: true, cacheEpoch: res.cacheEpoch }, 200);
+  });
+
   app.post("/media", async (c) => {
     const env = (c.env ?? {}) as Record<string, unknown>;
     const db = env.DB as RinD1Database | undefined;
