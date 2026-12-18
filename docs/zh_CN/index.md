@@ -14,12 +14,12 @@ plugin-demo-mode/
 │   └── en_US/index.md
 ├── content/                         # 原始双语示例文章、独立页面、随笔、评论与友链素材
 ├── scripts/
-│   └── build-seed-manifest.ts       # 构建期预编译脚本：生成 seed-archive.json 与 seed-media-specs.json
+│   └── build-seed-manifest.ts       # 构建期预编译脚本：生成 seed-archive.deflate.ts 与 seed-media-specs.json
 └── src/
     ├── index.ts                     # 服务端入口：挂载 /v1/plugins/demo-mode、全局 guard 中间件与 Cron 任务
     ├── admin.ts                     # 管理端入口：登录页一键演示卡片、角标徽章与设置页强制回滚区
     ├── generated/
-    │   ├── seed-archive.json        # 预编译 HTML/TOC/纯文本与默认密码哈希的完整种子包
+    │   ├── seed-archive.deflate.ts  # deflate-raw 压缩并 Base64 编码的预编译完整种子包
     │   └── seed-media-specs.json    # 示例图片路径、SHA-256 哈希与尺寸规格清单
     ├── server/
     │   ├── config.ts                # 环境变量读取（账号、密码、重置周期）
@@ -35,7 +35,7 @@ plugin-demo-mode/
 
 ### 种子指纹与高性能分批回滚（`server/seed.ts`）
 
-- **构建期预编译**：执行 `bun run build:content` 将 `content/` 下全部 Markdown 预编译为 HTML/TOC/纯文本写入 `src/generated/seed-archive.json`，大幅降低 Worker 回滚时的 CPU 消耗。
+- **构建期预编译与压缩**：执行 `bun run build:content` 将 `content/` 下全部 Markdown 预编译为 HTML/TOC/纯文本并以 `deflate-raw` 压缩写入 `src/generated/seed-archive.deflate.ts`；运行时按需通过 Workers 原生 `DecompressionStream("deflate-raw")` 解压并缓存，大幅降低 Worker 包体积与回滚时的 CPU 消耗。
 - **幂等指纹判定（`seedDemoIfUninitialized`）**：结合 `contentHash` 与已上传媒体清单（存储于 `plugin_kv` 的 `plugin_id = 'demo-mode', key = 'media_manifest'`）计算 `demo.seed_fingerprint`；仅当站点未初始化或指纹变更时才执行重建。
 - **有序清空与分片批处理（`resetDemoDatabase`）**：
   - 按外键安全顺序清空 17 张核心表（`entries_fts` → `comments` → `entry_tags` → `entry_translations` → `entry_stats` → `entries` → `tags` → `moments` → `friends` → `media_variants` → `media_assets` → `analytics_buckets` → `sessions` → `api_tokens` → `oauth_accounts` → `users` → `site_settings`），不触碰 `plugin_kv`，从而保留已上传的示例媒体元数据。

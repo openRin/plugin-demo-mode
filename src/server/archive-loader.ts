@@ -1,3 +1,4 @@
+import { Buffer } from "node:buffer";
 import seedMediaSpecsJson from "../generated/seed-media-specs.json" with { type: "json" };
 
 export interface SeedImageSpec {
@@ -126,6 +127,20 @@ export interface SeedArchiveData {
 
 const seedMediaSpecs = seedMediaSpecsJson as SeedMediaSpecsData;
 let cachedSeedArchive: SeedArchiveData | null = null;
+let pendingSeedArchive: Promise<SeedArchiveData> | null = null;
+
+async function decompressSeedArchive(base64: string): Promise<SeedArchiveData> {
+  const compressed = new Uint8Array(Buffer.from(base64, "base64"));
+  const source = new ReadableStream<BufferSource>({
+    start(controller) {
+      controller.enqueue(compressed);
+      controller.close();
+    },
+  });
+  const decompressed = source.pipeThrough(new DecompressionStream("deflate-raw"));
+  const json = await new Response(decompressed).text();
+  return JSON.parse(json) as SeedArchiveData;
+}
 
 export function resolveRelativeArchivePath(baseDir: string, ref: string | null | undefined): string | null {
   if (!ref) return null;
@@ -165,7 +180,15 @@ export function getDemoSeedArchive(): SeedMediaSpecsData {
 
 export async function loadDemoSeedData(): Promise<SeedArchiveData> {
   if (cachedSeedArchive) return cachedSeedArchive;
-  const mod = await import("../generated/seed-archive.json", { with: { type: "json" } });
-  cachedSeedArchive = (mod.default ?? mod) as SeedArchiveData;
-  return cachedSeedArchive;
+  if (!pendingSeedArchive) {
+    pendingSeedArchive = (async () => {
+      const { SEED_ARCHIVE_DEFLATE_BASE64 } = await import("../generated/seed-archive.deflate.ts");
+      const parsed = await decompressSeedArchive(SEED_ARCHIVE_DEFLATE_BASE64);
+      cachedSeedArchive = parsed;
+      return parsed;
+    })().finally(() => {
+      pendingSeedArchive = null;
+    });
+  }
+  return pendingSeedArchive;
 }

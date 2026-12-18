@@ -14,12 +14,12 @@ plugin-demo-mode/
 │   └── en_US/index.md
 ├── content/                         # Source bilingual posts, pages, moments, comments & friends
 ├── scripts/
-│   └── build-seed-manifest.ts       # Build-time compiler producing seed-archive.json & seed-media-specs.json
+│   └── build-seed-manifest.ts       # Build-time compiler producing seed-archive.deflate.ts & seed-media-specs.json
 └── src/
     ├── index.ts                     # Server entry: /v1/plugins/demo-mode routes, guard middleware & Cron job
     ├── admin.ts                     # Admin entry: login quick-signin card, badge overlay & rollback section
     ├── generated/
-    │   ├── seed-archive.json        # Precompiled HTML/TOC/plainText & default password hash bundle
+    │   ├── seed-archive.deflate.ts  # Deflate-raw compressed base64 precompiled seed bundle
     │   └── seed-media-specs.json    # Expected sample image paths, SHA-256 digests & dimensions
     ├── server/
     │   ├── config.ts                # Environment variable reader (credentials & reset interval)
@@ -35,7 +35,7 @@ plugin-demo-mode/
 
 ### Seed Fingerprinting & Batched Rollback (`server/seed.ts`)
 
-- **Build-time precompilation**: Running `bun run build:content` compiles all Markdown under `content/` into `src/generated/seed-archive.json` so Worker rollbacks avoid expensive Markdown parsing at runtime.
+- **Build-time precompilation & compression**: Running `bun run build:content` compiles all Markdown under `content/` and writes a `deflate-raw`-compressed base64 module to `src/generated/seed-archive.deflate.ts`; at runtime `archive-loader.ts` lazily inflates it via Workers-native `DecompressionStream("deflate-raw")` and caches the parsed archive, reducing Worker bundle size and avoiding Markdown parsing at runtime.
 - **Idempotent seeding (`seedDemoIfUninitialized`)**: Computes `demo.seed_fingerprint` from `contentHash` plus uploaded media entries stored in `plugin_kv` (`plugin_id = 'demo-mode'`, `key = 'media_manifest'`), reseeding only when uninitialized or when the fingerprint changes.
 - **Ordered wipe & batched writes (`resetDemoDatabase`)**:
   - Clears 17 core tables in foreign-key-safe order (`entries_fts`, `comments`, `entry_tags`, `entry_translations`, `entry_stats`, `entries`, `tags`, `moments`, `friends`, `media_variants`, `media_assets`, `analytics_buckets`, `sessions`, `api_tokens`, `oauth_accounts`, `users`, `site_settings`) while leaving `plugin_kv` intact so uploaded demo media URLs persist across rollbacks.
