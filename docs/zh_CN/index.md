@@ -6,7 +6,7 @@
 
 ```text
 plugin-demo-mode/
-├── rin-plugin.json
+├── rin.plugin.json
 ├── package.json
 ├── README.md
 ├── docs/
