@@ -102,48 +102,33 @@ export async function seedComments(
     }))
     .filter((item): item is { comment: DemoCommentSeed; entryId: number } => Boolean(item.entryId));
 
-  const topLevel = resolvedComments.filter((item) => item.comment.parentId === null);
-  const replies = resolvedComments.filter((item) => item.comment.parentId !== null);
   const commentIdMap = new Map<number, number>();
+  let remaining = resolvedComments;
 
-  if (topLevel.length > 0) {
-    const insertedTop = await db.batch<{ id: number }>(
-      topLevel.map(({ comment, entryId }) => {
+  while (remaining.length > 0) {
+    const ready: typeof resolvedComments = [];
+    const nextRemaining: typeof resolvedComments = [];
+
+    for (const item of remaining) {
+      if (item.comment.parentId === null || commentIdMap.has(item.comment.parentId)) {
+        ready.push(item);
+      } else {
+        nextRemaining.push(item);
+      }
+    }
+
+    if (ready.length === 0) {
+      break;
+    }
+
+    const inserted = await db.batch<{ id: number }>(
+      ready.map(({ comment, entryId }) => {
         const isAuthor = comment.authorUsername === adminUsername;
+        const parentDbId =
+          comment.parentId !== null ? (commentIdMap.get(comment.parentId) ?? null) : null;
         return db
           .prepare(
-            "INSERT INTO comments (entry_id, user_id, parent_id, guest_name, guest_email, guest_website, content, status, created_at, updated_at) VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
-          )
-          .bind(
-            entryId,
-            isAuthor ? authorId : null,
-            isAuthor ? "" : (comment.guestName ?? ""),
-            isAuthor ? "" : (comment.guestEmail ?? ""),
-            isAuthor ? "" : (comment.guestWebsite ?? ""),
-            comment.content,
-            comment.status || "approved",
-            comment.createdAt,
-            comment.createdAt,
-          );
-      }),
-    );
-
-    topLevel.forEach(({ comment }, idx) => {
-      const dbId = insertedTop[idx]?.results?.[0]?.id;
-      if (dbId) commentIdMap.set(comment.id, dbId);
-    });
-  }
-
-  if (replies.length > 0) {
-    const replyStmts = replies.flatMap(({ comment, entryId }) => {
-      const parentDbId =
-        comment.parentId !== null ? commentIdMap.get(comment.parentId) : undefined;
-      if (!parentDbId) return [];
-      const isAuthor = comment.authorUsername === adminUsername;
-      return [
-        db
-          .prepare(
-            "INSERT INTO comments (entry_id, user_id, parent_id, guest_name, guest_email, guest_website, content, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO comments (entry_id, user_id, parent_id, guest_name, guest_email, guest_website, content, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
           )
           .bind(
             entryId,
@@ -156,11 +141,15 @@ export async function seedComments(
             comment.status || "approved",
             comment.createdAt,
             comment.createdAt,
-          ),
-      ];
+          );
+      }),
+    );
+
+    ready.forEach(({ comment }, idx) => {
+      const dbId = inserted[idx]?.results?.[0]?.id;
+      if (dbId) commentIdMap.set(comment.id, dbId);
     });
-    if (replyStmts.length > 0) {
-      await db.batch(replyStmts);
-    }
+
+    remaining = nextRemaining;
   }
 }

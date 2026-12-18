@@ -25,6 +25,42 @@
     "createdAt": "2026-06-13T11:42:00.000Z"
   },
   {
+    "id": 14,
+    "feedId": 2,
+    "entrySlug": "piece-table-and-rope-text-buffers",
+    "parentId": 2,
+    "guestName": "林致远",
+    "guestEmail": "zhiyuan@example.com",
+    "guestWebsite": "https://zhiyuan.example.com",
+    "content": "深有同感，后来我把日志批注也改成了 append-only 的 Piece Table，撤回栈几乎不用额外拷文本。顺便请教下，多光标批量编辑时你们一般怎么合并相邻的 piece？",
+    "status": "approved",
+    "createdAt": "2026-06-13T13:10:00.000Z"
+  },
+  {
+    "id": 15,
+    "feedId": 2,
+    "entrySlug": "piece-table-and-rope-text-buffers",
+    "parentId": 14,
+    "guestName": "沈砚",
+    "guestEmail": "yan@example.com",
+    "guestWebsite": "https://yan.example.com",
+    "content": "我们当时的做法是先按文档偏移从后往前应用选区变更，保证前面的偏移不会失效，等单次事务结束后再对连续落在 add buffer 末尾的相邻节点做一次惰性合并。",
+    "status": "approved",
+    "createdAt": "2026-06-13T14:25:00.000Z"
+  },
+  {
+    "id": 16,
+    "feedId": 2,
+    "entrySlug": "piece-table-and-rope-text-buffers",
+    "parentId": 2,
+    "guestName": "陈默",
+    "guestEmail": "mochen@example.com",
+    "guestWebsite": "",
+    "content": "补充一个踩过的坑：如果文件里混了大量 Emoji 或代理对，按 UTF-16 code unit 切片很容易把字符劈成两半，最好在缓冲区层就先统一偏移单位。",
+    "status": "approved",
+    "createdAt": "2026-06-13T15:02:00.000Z"
+  },
+  {
     "id": 3,
     "feedId": 3,
     "entrySlug": "roaring-bitmap-compressed-sets",
@@ -48,6 +84,31 @@
     "content": "对，如果业务里刚好还有连续号段（比如按天自增的 ID），加上 RunContainer 还能再省一截。",
     "status": "approved",
     "createdAt": "2026-06-08T18:05:00.000Z"
+  },
+  {
+    "id": 17,
+    "feedId": 3,
+    "entrySlug": "roaring-bitmap-compressed-sets",
+    "parentId": 4,
+    "guestName": "陈默",
+    "guestEmail": "mochen@example.com",
+    "guestWebsite": "",
+    "content": "试过 RunContainer！我们按注册日期分桶的新客标签全是大段连续 ID，切过去之后单个高频标签从 8KB 直接压到了几十字节。",
+    "status": "approved",
+    "createdAt": "2026-06-08T20:14:00.000Z"
+  },
+  {
+    "id": 18,
+    "feedId": 3,
+    "entrySlug": "roaring-bitmap-compressed-sets",
+    "parentId": 17,
+    "authorUsername": "demo",
+    "guestName": "Rin Demo",
+    "guestEmail": "",
+    "guestWebsite": "",
+    "content": "这种场景正好撞在 RunContainer 的甜点区上，序列化后放进缓存连反序列化耗时都能省一大截。",
+    "status": "approved",
+    "createdAt": "2026-06-08T21:00:00.000Z"
   },
   {
     "id": 5,
@@ -97,5 +158,67 @@
     "content": "刚进后台试了一下 Markdown 编辑器和媒体库缩略图，加载速度比想象中快很多，一小时重置一次的沙盒也很方便。",
     "status": "approved",
     "createdAt": "2026-06-15T09:00:00.000Z"
+  },
+  {
+    "id": 9,
+    "feedId": 1,
+    "entrySlug": "welcome-to-rin",
+    "parentId": 8,
+    "authorUsername": "demo",
+    "guestName": "Rin Demo",
+    "guestEmail": "",
+    "guestWebsite": "",
+    "content": "欢迎体验！文章、评论和媒体变体都部署在 Cloudflare 边缘节点上，也可以顺手切一下英文界面看看双语路由和目录联动。",
+    "status": "approved",
+    "createdAt": "2026-06-15T09:24:00.000Z"
+  },
+  {
+    "id": 10,
+    "feedId": 1,
+    "entrySlug": "welcome-to-rin",
+    "parentId": 9,
+    "guestName": "访客",
+    "guestEmail": "guest@example.com",
+    "guestWebsite": "",
+    "content": "刚切到英文看了一下，连日期格式和导航标签都一起跟着变了。顺便问一句，整点重置的时候在后台上传的测试图片也会自动清掉吗？",
+    "status": "approved",
+    "createdAt": "2026-06-15T09:41:00.000Z"
+  },
+  {
+    "id": 11,
+    "feedId": 1,
+    "entrySlug": "welcome-to-rin",
+    "parentId": 10,
+    "authorUsername": "demo",
+    "guestName": "Rin Demo",
+    "guestEmail": "",
+    "guestWebsite": "",
+    "content": "会的，整点 Cron 会把 D1 里的测试文章、评论和临时记录全部还原成初始快照，只保留预置演示素材，放心随便折腾就好。",
+    "status": "approved",
+    "createdAt": "2026-06-15T10:05:00.000Z"
+  },
+  {
+    "id": 12,
+    "feedId": 1,
+    "entrySlug": "welcome-to-rin",
+    "parentId": 9,
+    "guestName": "阿禾",
+    "guestEmail": "ahe@example.com",
+    "guestWebsite": "https://ahe.example.com",
+    "content": "我也顺手试了主题配置和插件开关，改完强调色马上就能在前台看到效果，用来评估是否自部署挺省心的。",
+    "status": "approved",
+    "createdAt": "2026-06-15T10:18:00.000Z"
+  },
+  {
+    "id": 13,
+    "feedId": 1,
+    "entrySlug": "welcome-to-rin",
+    "parentId": 8,
+    "guestName": "苏木",
+    "guestEmail": "sumu@example.com",
+    "guestWebsite": "",
+    "content": "确实丝滑，连带代码高亮和数学公式的长文打开几乎没有白屏闪烁。",
+    "status": "approved",
+    "createdAt": "2026-06-15T10:32:00.000Z"
   }
 ]

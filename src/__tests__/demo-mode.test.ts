@@ -8,6 +8,7 @@ import { getDemoSeedArchive } from "../server/data.ts";
 import { demoApiMiddleware } from "../server/guard.ts";
 import plugin, { createDemoApiRoutes } from "../index.ts";
 import { resetDemoDatabase, seedDemoIfUninitialized } from "../server/seed.ts";
+import { seedComments } from "../server/seed-social.ts";
 
 const SCHEMA_SQL = `
 CREATE TABLE users (
@@ -305,12 +306,33 @@ describe("@openrin/plugin-demo-mode", () => {
 
     const commentStats = sqlite
       .query(
-        "SELECT COUNT(*) AS total, COUNT(DISTINCT entry_id) AS entries, SUM(CASE WHEN parent_id IS NOT NULL THEN 1 ELSE 0 END) AS replies FROM comments",
+        `SELECT
+           COUNT(*) AS total,
+           COUNT(DISTINCT entry_id) AS entries,
+           SUM(CASE WHEN parent_id IS NULL THEN 1 ELSE 0 END) AS topLevel,
+           SUM(CASE WHEN parent_id IS NOT NULL THEN 1 ELSE 0 END) AS replies
+         FROM comments`,
       )
-      .get() as { total: number; entries: number; replies: number };
-    expect(commentStats.total).toBe(8);
+      .get() as { total: number; entries: number; topLevel: number; replies: number };
+    expect(commentStats.total).toBe(18);
     expect(commentStats.entries).toBeGreaterThanOrEqual(5);
-    expect(commentStats.replies).toBeGreaterThanOrEqual(3);
+    expect(commentStats.topLevel).toBe(5);
+    expect(commentStats.replies).toBe(13);
+
+    const depthStats = sqlite
+      .query(
+        `SELECT
+           SUM(CASE WHEN p.id IS NOT NULL AND p.parent_id IS NULL THEN 1 ELSE 0 END) AS depth1,
+           SUM(CASE WHEN p.id IS NOT NULL AND p.parent_id IS NOT NULL THEN 1 ELSE 0 END) AS nested,
+           SUM(CASE WHEN gp.id IS NOT NULL AND gp.parent_id IS NOT NULL THEN 1 ELSE 0 END) AS depth3Plus
+         FROM comments c
+         LEFT JOIN comments p ON c.parent_id = p.id
+         LEFT JOIN comments gp ON p.parent_id = gp.id`,
+      )
+      .get() as { depth1: number; nested: number; depth3Plus: number };
+    expect(depthStats.depth1).toBe(5);
+    expect(depthStats.nested).toBe(8);
+    expect(depthStats.depth3Plus).toBe(3);
 
     // Reject unknown archivePath and bad sha256
     const badPathForm = new FormData();
@@ -387,7 +409,7 @@ describe("@openrin/plugin-demo-mode", () => {
     expect(plugin.id).toBe("demo-mode");
     db.subrequests = 0;
     await resetDemoDatabase(db, {});
-    expect(db.subrequests).toBeLessThanOrEqual(20);
+    expect(db.subrequests).toBeLessThanOrEqual(25);
     const epochRow = sqlite
       .query("SELECT value_json FROM site_settings WHERE key = 'cache.epoch'")
       .get() as { value_json: string };
@@ -490,5 +512,86 @@ describe("@openrin/plugin-demo-mode", () => {
       expect(blockedRes).toBeInstanceOf(Response);
       expect((blockedRes as Response).status).toBe(403);
     }
+  });
+
+  test("seedComments inserts multi-level threads in BFS order and skips broken/cyclic parentIds", async () => {
+    const sqlite = new Database(":memory:");
+    sqlite.exec(SCHEMA_SQL);
+    const db = createMockD1(sqlite);
+
+    await seedComments(
+      db,
+      [
+        // Intentionally out-of-order (depth 2 before depth 1 before depth 0)
+        {
+          id: 103,
+          entrySlug: "post-a",
+          parentId: 102,
+          guestName: "Guest B",
+          content: "depth 2 reply",
+          status: "approved",
+          createdAt: "2026-06-15T10:02:00.000Z",
+        },
+        {
+          id: 102,
+          entrySlug: "post-a",
+          parentId: 101,
+          authorUsername: "demo",
+          guestName: "Demo",
+          content: "depth 1 reply",
+          status: "approved",
+          createdAt: "2026-06-15T10:01:00.000Z",
+        },
+        {
+          id: 101,
+          entrySlug: "post-a",
+          parentId: null,
+          guestName: "Guest A",
+          content: "top level",
+          status: "approved",
+          createdAt: "2026-06-15T10:00:00.000Z",
+        },
+        // Orphan & cycle should terminate cleanly without throwing or looping
+        {
+          id: 201,
+          entrySlug: "post-a",
+          parentId: 999,
+          guestName: "Orphan",
+          content: "missing parent",
+          status: "approved",
+          createdAt: "2026-06-15T10:03:00.000Z",
+        },
+        {
+          id: 301,
+          entrySlug: "post-a",
+          parentId: 302,
+          guestName: "Cycle A",
+          content: "cycle a",
+          status: "approved",
+          createdAt: "2026-06-15T10:04:00.000Z",
+        },
+        {
+          id: 302,
+          entrySlug: "post-a",
+          parentId: 301,
+          guestName: "Cycle B",
+          content: "cycle b",
+          status: "approved",
+          createdAt: "2026-06-15T10:05:00.000Z",
+        },
+      ],
+      new Map([["post-a", 1]]),
+      1,
+      "demo",
+    );
+
+    const rows = sqlite
+      .query("SELECT id, parent_id, user_id, content FROM comments ORDER BY id ASC")
+      .all() as Array<{ id: number; parent_id: number | null; user_id: number | null; content: string }>;
+    expect(rows).toEqual([
+      { id: 1, parent_id: null, user_id: null, content: "top level" },
+      { id: 2, parent_id: 1, user_id: 1, content: "depth 1 reply" },
+      { id: 3, parent_id: 2, user_id: null, content: "depth 2 reply" },
+    ]);
   });
 });

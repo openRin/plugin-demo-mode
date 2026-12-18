@@ -104,7 +104,7 @@ export async function resetDemoDatabase(
   ];
   await executeBatchedStatements(db, contentQueue);
 
-  // Final 1-2 batches: comments (top-level then replies)
+  // Final batches: comments (top-level then nested replies by BFS depth)
   await seedComments(db, seedData.comments, entryIdBySlug, authorId, creds.username);
 
   return { cacheEpoch: nextEpoch };
