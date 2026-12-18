@@ -4,6 +4,20 @@
   "kind": "plugin",
   "name": "Demo Mode",
   "description": "Curated bilingual sandbox with automatic hourly Cron rollback and safety guardrails.",
+  "i18n": {
+    "zh-CN": {
+      "name": "演示模式",
+      "description": "内置精选双语示例内容的公开演示沙箱，支持每小时自动 Cron 回滚与全局写操作安全护栏。"
+    },
+    "zh-TW": {
+      "name": "演示模式",
+      "description": "內建精選雙語範例內容的公開演示沙箱，支援每小時自動 Cron 回滾與全域寫入操作安全護欄。"
+    },
+    "ja": {
+      "name": "デモモード",
+      "description": "バイリンガルのサンプルコンテンツ、毎時自動 Cron ロールバック、安全ガードレールを備えた公開デモサンドボックス。"
+    }
+  },
   "version": "1.0.0",
   "author": "openRin",
   "server": "src/index.ts",
