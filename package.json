@@ -15,17 +15,19 @@
     "test": "bun test"
   },
   "peerDependencies": {
-    "@openrin/contracts": "^1.0.1-alpha5",
-    "@openrin/markdown": "^1.0.1-alpha5",
-    "@openrin/ui": "^1.0.1-alpha5",
+    "@openrin/contracts": "^1.0.1-alpha17",
+    "@openrin/markdown": "^1.0.1-alpha17",
+    "@openrin/plugin-kernel": "^1.0.1-alpha17",
+    "@openrin/ui": "^1.0.1-alpha17",
     "lucide-vue-next": "^1.0.0",
     "vue": "^3.5.0",
     "vue-router": "^4.5.0"
   },
   "devDependencies": {
-    "@openrin/contracts": "^1.0.1-alpha5",
-    "@openrin/markdown": "^1.0.1-alpha5",
-    "@openrin/ui": "^1.0.1-alpha5",
+    "@openrin/contracts": "1.0.1-alpha17",
+    "@openrin/markdown": "1.0.1-alpha17",
+    "@openrin/plugin-kernel": "1.0.1-alpha17",
+    "@openrin/ui": "1.0.1-alpha17",
     "@types/bun": "latest",
     "lucide-vue-next": "^1.0.0",
     "typescript": "^5.8.3",

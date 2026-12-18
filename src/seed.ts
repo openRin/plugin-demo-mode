@@ -1,8 +1,4 @@
-import {
-  BUILTIN_FEATURE_MANIFESTS,
-  type RinD1Database,
-  type RinD1PreparedStatement,
-} from "@openrin/contracts";
+import type { RinD1Database, RinD1PreparedStatement } from "@openrin/contracts";
 import { renderMarkdownEdgeFallback } from "@openrin/markdown/edge";
 import { getDemoCredentials } from "./config.ts";
 import { generateOpaqueToken, hashPassword } from "./crypto.ts";
@@ -67,12 +63,32 @@ function deterministicPv(slug: string): number {
   return 140 + (h % 1650);
 }
 
+const DEFAULT_DEMO_MODULES: Record<string, boolean> = {
+  "admin-console": true,
+  auth: true,
+  "oauth-github": true,
+  turnstile: true,
+  "renderer-jsx": true,
+  themes: true,
+  modules: true,
+  notifications: true,
+  mcp: true,
+  entries: true,
+  media: true,
+  tags: true,
+  comments: true,
+  search: true,
+  moments: true,
+  friends: true,
+  analytics: true,
+  "analytics-insights": true,
+  "ai-summary": false,
+  importer: true,
+  "demo-mode": true,
+};
+
 function defaultModulesState(): Record<string, boolean> {
-  const states: Record<string, boolean> = { "demo-mode": true };
-  for (const mod of BUILTIN_FEATURE_MANIFESTS) {
-    states[mod.id] = mod.defaultEnabled;
-  }
-  return states;
+  return { ...DEFAULT_DEMO_MODULES };
 }
 
 async function getCachedPasswordHash(
@@ -89,10 +105,10 @@ async function getCachedPasswordHash(
   return computed;
 }
 
-function getFooterHtml(prebuiltFooterHtml?: string): string {
+async function getFooterHtml(prebuiltFooterHtml?: string): Promise<string> {
   if (prebuiltFooterHtml) return prebuiltFooterHtml;
   if (cachedFooterHtml === null) {
-    cachedFooterHtml = renderMarkdownEdgeFallback(DEMO_SITE_CONFIG.siteFooterMd).renderedHtml;
+    cachedFooterHtml = (await renderMarkdownEdgeFallback(DEMO_SITE_CONFIG.siteFooterMd)).renderedHtml;
   }
   return cachedFooterHtml;
 }
@@ -311,7 +327,7 @@ export async function resetDemoDatabase(
   const activeThemeSettings =
     activeThemeId === DEMO_SITE_CONFIG.activeThemeId ? DEMO_SITE_CONFIG.themeSettings : {};
 
-  const footerHtml = getFooterHtml(seedData.footerHtml);
+  const footerHtml = await getFooterHtml(seedData.footerHtml);
   const settingsRows: Array<[string, unknown, number]> = [
     ["site.initialized", true, 1],
     ["site.name", DEMO_SITE_CONFIG.siteName, 1],
@@ -404,7 +420,8 @@ export async function resetDemoDatabase(
     const entryId = entryIdBySlug.get(entry.slug);
     if (!entryId) continue;
 
-    entry.translations.forEach((tr, idx) => {
+    for (let idx = 0; idx < entry.translations.length; idx++) {
+      const tr = entry.translations[idx]!;
       const contentMd = rewriteMarkdownImageRefs(tr.content, entry.baseDir, mediaUrlMap);
       const pre = tr.compiled;
       const compiled = pre
@@ -416,7 +433,7 @@ export async function resetDemoDatabase(
             renderMode: pre.renderMode,
             plainText: pre.plainText,
           }
-        : renderMarkdownEdgeFallback(contentMd);
+        : await renderMarkdownEdgeFallback(contentMd);
       const tocJson = JSON.stringify(compiled.toc);
       const featuresJson = JSON.stringify(compiled.features);
 
@@ -458,7 +475,7 @@ export async function resetDemoDatabase(
           .bind(entryId, tr.locale, tr.title, tr.summary, compiled.plainText),
         weightChars: tr.title.length + tr.summary.length + compiled.plainText.length + 64,
       });
-    });
+    }
 
     for (const tagName of entry.tags) {
       const tagSlug = slugifyTag(tagName);
@@ -483,14 +500,15 @@ export async function resetDemoDatabase(
   }
 
   for (const moment of seedData.moments) {
-    const zhRendered = moment.compiled?.renderedHtml ?? renderMarkdownEdgeFallback(moment.content).renderedHtml;
+    const zhRendered =
+      moment.compiled?.renderedHtml ?? (await renderMarkdownEdgeFallback(moment.content)).renderedHtml;
     const translations: Record<string, { contentMd: string; renderedHtml: string }> = {};
     for (const [loc, md] of Object.entries(moment.translations)) {
       translations[loc] = {
         contentMd: md,
         renderedHtml:
           moment.compiledTranslations[loc]?.renderedHtml ??
-          renderMarkdownEdgeFallback(md).renderedHtml,
+          (await renderMarkdownEdgeFallback(md)).renderedHtml,
       };
     }
     const resolvedMedia = moment.mediaUrls
