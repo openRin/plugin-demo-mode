@@ -4,7 +4,7 @@
   "kind": "plugin",
   "name": "Demo Mode",
   "description": "Curated bilingual sandbox with automatic hourly Cron rollback and safety guardrails.",
-  "version": "2.0.0",
+  "version": "1.0.0",
   "author": "openRin",
   "server": "src/index.ts",
   "admin": "src/admin.ts",
