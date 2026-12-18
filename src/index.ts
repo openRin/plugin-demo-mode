@@ -1,18 +1,18 @@
 import { type RinD1Database, Router } from "@openrin/contracts";
 import type { ServerPluginDefinition } from "@openrin/plugin-kernel/server";
-import { getDemoCredentials } from "./config.ts";
+import { getDemoCredentials } from "./server/config.ts";
 import {
   type DemoMediaManifestEntry,
   type DemoMediaVariantRecord,
   getDemoSeedArchive,
-} from "./data.ts";
-import { allowInternalDemoRequest, demoApiMiddleware } from "./guard.ts";
+} from "./server/data.ts";
+import { allowInternalDemoRequest, demoApiMiddleware } from "./server/guard.ts";
 import {
   readMediaManifest,
   resetDemoDatabase,
   seedDemoIfUninitialized,
   writeMediaManifestEntry,
-} from "./seed.ts";
+} from "./server/seed.ts";
 
 export type DemoInternalFetch = (
   request: Request,

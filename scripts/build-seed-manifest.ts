@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSy
 import { extname, join, relative } from "node:path";
 import { renderMarkdownBrowser } from "@openrin/markdown/browser";
 import { renderMarkdownEdgeFallback } from "@openrin/markdown/edge";
-import { hashPassword } from "../src/crypto.ts";
+import { hashPassword } from "../src/server/crypto.ts";
 
 export interface SeedImageEntry {
   archivePath: string;

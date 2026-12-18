@@ -4,10 +4,10 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { RinD1Database, RinD1PreparedStatement } from "@openrin/contracts";
 import { RENDER_VERSION } from "@openrin/markdown/edge";
-import { getDemoSeedArchive } from "../data.ts";
-import { demoApiMiddleware } from "../guard.ts";
+import { getDemoSeedArchive } from "../server/data.ts";
+import { demoApiMiddleware } from "../server/guard.ts";
 import plugin, { createDemoApiRoutes } from "../index.ts";
-import { resetDemoDatabase, seedDemoIfUninitialized } from "../seed.ts";
+import { resetDemoDatabase, seedDemoIfUninitialized } from "../server/seed.ts";
 
 const SCHEMA_SQL = `
 CREATE TABLE users (

@@ -3,8 +3,8 @@ import { RinBadge, RinButton, RinCard, RinColumn, RinRow } from "@openrin/ui";
 import { Info, LogIn } from "lucide-vue-next";
 import { computed, defineComponent, h, onMounted, ref } from "vue";
 import { useRouter } from "vue-router";
-import { type DemoInfoPayload, getDemoCopy } from "./admin-i18n.ts";
-import { createDemoSettingsSection } from "./DemoSettingsSection.ts";
+import { type DemoInfoPayload, getDemoCopy } from "./admin/admin-i18n.ts";
+import { createDemoSettingsSection } from "./admin/DemoSettingsSection.ts";
 
 function createDemoOverlay(locale: { readonly value: string }) {
   return defineComponent({

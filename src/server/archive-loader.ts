@@ -1,4 +1,4 @@
-import seedMediaSpecsJson from "./generated/seed-media-specs.json" with { type: "json" };
+import seedMediaSpecsJson from "../generated/seed-media-specs.json" with { type: "json" };
 
 export interface SeedImageSpec {
   archivePath: string;
@@ -165,7 +165,7 @@ export function getDemoSeedArchive(): SeedMediaSpecsData {
 
 export async function loadDemoSeedData(): Promise<SeedArchiveData> {
   if (cachedSeedArchive) return cachedSeedArchive;
-  const mod = await import("./generated/seed-archive.json", { with: { type: "json" } });
+  const mod = await import("../generated/seed-archive.json", { with: { type: "json" } });
   cachedSeedArchive = (mod.default ?? mod) as SeedArchiveData;
   return cachedSeedArchive;
 }
