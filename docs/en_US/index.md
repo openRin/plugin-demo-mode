@@ -1,48 +1,53 @@
 # Demo Mode Plugin
 
-`demo-mode` (`@openrin/plugin-demo-mode`, repo `openRin/plugin-demo-mode`) is the official sandbox plugin powering Rin's public live demo (such as `demo.openrin.org`). It ships a precompiled bilingual (`zh-CN` / `en`) seed archive, automatic Cron rollback, a global API safety-guardrail middleware, SHA-256-verified demo media seeding, and Admin UI helpers for one-click sign-in and manual rollback.
+`demo-mode` (`@openrin/plugin-demo-mode`) is the official sandbox plugin powering Rin's public live demo (such as `demo.openrin.org`). It bundles a precompiled bilingual seed archive, scheduled Cron rollback, a global API safety guardrail, and a one-click demo login card.
 
-## Architecture & Directory Layout
+> [!WARNING]
+> **Security Note: Always Lock the Plugin & Review Blocked Actions**
+>
+> Set **`RIN_FORCE_PLUGINS="demo-mode"`** in production so visitors cannot disable the guardrails from Admin. When enabled, the global middleware filters all non-read requests (allowing `GET` / `HEAD` / `OPTIONS`):
+>
+> - **Blocked write prefixes** (`403 FORBIDDEN`, `messageKey: "demo.actionDisabled"`):
+>   - `/v1/setup/*`
+>   - `/v1/auth/profile/*`
+>   - `/v1/users/*`
+>   - `/v1/tokens/*`
+>   - `/v1/admin/plugins/*`
+>   - `/v1/admin/import/*`
+>   - `/v1/admin/media/*`
+>   - `/v1/admin/ai/*`
+> - **Restricted settings keys** (`PATCH /v1/admin/settings`, `403 FORBIDDEN`): Blocks `corsOrigins`, `oauth`, `storage`, `ai`, `webhook`, and `turnstile`. General site metadata, themes, posts, moments, tags, comments, and friends remain open for visitors.
 
-```text
-plugin-demo-mode/
-├── rin.plugin.json
-├── package.json
-├── README.md
-├── docs/
-│   ├── zh_CN/index.md
-│   └── en_US/index.md
-├── content/                         # Source bilingual posts, pages, moments, comments & friends
-├── scripts/
-│   └── build-seed-manifest.ts       # Build-time compiler producing seed-archive.deflate.ts & seed-media-specs.json
-└── src/
-    ├── index.ts                     # Server entry: /v1/plugins/demo-mode routes, guard middleware & Cron job
-    ├── admin.ts                     # Admin entry: login quick-signin card, badge overlay & rollback section
-    ├── generated/
-    │   ├── seed-archive.deflate.ts  # Deflate-raw compressed base64 precompiled seed bundle
-    │   └── seed-media-specs.json    # Expected sample image paths, SHA-256 digests & dimensions
-    ├── server/
-    │   ├── config.ts                # Environment variable reader (credentials & reset interval)
-    │   ├── guard.ts                 # Global mutation guardrail & WeakSet internal-request bypass
-    │   ├── seed.ts                  # Batched DB wipe & reseed engine (resetDemoDatabase / seedDemoIfUninitialized)
-    │   ├── archive-loader.ts        # Lazy archive loader & relative image path rewriter
-    │   ├── data.ts                  # Default demo site metadata & theme settings
-    │   └── crypto.ts                # Password hashing & opaque signing secret generation
-    └── admin/
-        ├── DemoSettingsSection.ts   # Settings card with confirmation modal, rollback & auto re-login
-        └── admin-i18n.ts            # Bilingual Admin UI copy
+## Installation & Environment Variables
+
+### 1. Install & Force-Lock
+
+- **Via environment variables (recommended)**: Set both `RIN_PLUGINS` and `RIN_FORCE_PLUGINS`;
+- You can also install `openRin/plugin-demo-mode` in **Admin → Modules**, while still setting `RIN_FORCE_PLUGINS="demo-mode"` to lock it.
+
+```bash
+RIN_PLUGINS="openRin/plugin-demo-mode#main"
+RIN_FORCE_PLUGINS="demo-mode"
 ```
 
-### Seed Fingerprinting & Batched Rollback (`server/seed.ts`)
+### 2. Environment Variables (4 Optional)
 
-- **Build-time precompilation & compression**: Running `bun run build:content` compiles all Markdown under `content/` and writes a `deflate-raw`-compressed base64 module to `src/generated/seed-archive.deflate.ts`; at runtime `archive-loader.ts` lazily inflates it via Workers-native `DecompressionStream("deflate-raw")` and caches the parsed archive, reducing Worker bundle size and avoiding Markdown parsing at runtime.
-- **Idempotent seeding (`seedDemoIfUninitialized`)**: Computes `demo.seed_fingerprint` from `contentHash` plus uploaded media entries stored in `plugin_kv` (`plugin_id = 'demo-mode'`, `key = 'media_manifest'`), reseeding only when uninitialized or when the fingerprint changes.
-- **Ordered wipe & batched writes (`resetDemoDatabase`)**:
-  - Clears 17 core tables in foreign-key-safe order (`entries_fts`, `comments`, `entry_tags`, `entry_translations`, `entry_stats`, `entries`, `tags`, `moments`, `friends`, `media_variants`, `media_assets`, `analytics_buckets`, `sessions`, `api_tokens`, `oauth_accounts`, `users`, `site_settings`) while leaving `plugin_kv` intact so uploaded demo media URLs persist across rollbacks.
-  - Flushes writes in bounded `db.batch()` chunks (`<= 40` statements and `<= 250,000` estimated chars) and monotonically bumps `cache.epoch`.
-  - Honors `RIN_DEMO_THEME` if set to override the default active theme after reset.
+| Variable | Default | Description |
+| --- | --- | --- |
+| `RIN_DEMO_USERNAME` | `demo` | Demo admin username |
+| `RIN_DEMO_PASSWORD` | `demo1234` | Demo admin password (the default reuses the precomputed password hash with zero extra CPU cost) |
+| `RIN_DEMO_RESET_INTERVAL` | `hourly` | Reset interval label exposed via `/info` |
+| `RIN_DEMO_THEME` | Archive default | Overrides the default active theme ID after rollback (e.g., `shiue`) |
 
-## Manifest & Capabilities
+### 3. Visitor Experience
+
+- **One-click sign-in**: Displays the demo credentials card and quick sign-in button on `/login`, plus a floating demo-mode badge inside Admin.
+- **Automatic & manual rollback**: Cloudflare Cron triggers `demo-mode:reset` to restore the sandbox; admins can also trigger **Reset now** under **Settings → Demo Mode**, which silently re-authenticates the demo session and reloads.
+
+<details>
+<summary>Developer Reference: Manifest, HTTP API, deflate-raw Archive & 17-Table Reset</summary>
+
+### Manifest & Dependencies (`rin.plugin.json`)
 
 | Field | Value |
 | --- | --- |
@@ -55,8 +60,6 @@ plugin-demo-mode/
 
 Server dependencies: `inject: { required: ["router", "cron"], optional: ["internalFetch"] }`.
 
-## HTTP API, Safety Guardrails & Cron Contracts
-
 ### Plugin HTTP Routes (`/api/v1/plugins/demo-mode`)
 
 | Method & Path | Auth | Description |
@@ -65,52 +68,19 @@ Server dependencies: `inject: { required: ["router", "cron"], optional: ["intern
 | `GET /api/v1/plugins/demo-mode/media-manifest` | Public | Returns expected `images` specs (`seed-media-specs.json`) and currently `uploaded` entries from `plugin_kv`. |
 | `POST /api/v1/plugins/demo-mode/seed` | Public (idempotent) | Initializes or refreshes the database if uninitialized or fingerprint changed (`201 { seeded: true, cacheEpoch }`); otherwise returns `200 { seeded: false }`. |
 | `POST /api/v1/plugins/demo-mode/rollback` | Admin (`user.role === "admin"`) | Immediately executes `resetDemoDatabase` and returns `{ rolledBack: true, cacheEpoch }`. |
-| `POST /api/v1/plugins/demo-mode/media` | SHA-256 allowlist validated | Accepts `multipart/form-data` (`archivePath` + `file`), verifies SHA-256 against `seed-media-specs.json`, tags an internal request with `allowInternalDemoRequest`, forwards to `/v1/admin/media/upload` via `internalFetch`, and persists the resulting asset & variants into `plugin_kv`. |
+| `POST /api/v1/plugins/demo-mode/media` | SHA-256 allowlist validated | Accepts `multipart/form-data` (`archivePath` + `file`), verifies SHA-256 against `seed-media-specs.json`, tags an internal request with `allowInternalDemoRequest`, forwards to `/v1/admin/media/upload` via `internalFetch`, and persists the resulting asset into `plugin_kv`. |
 
-### Global API Guardrail Middleware (`server/guard.ts`)
+### `deflate-raw` Seed Archive & 17-Table Reset Internals
 
-`src/index.ts` mounts `router.use("*", demoApiMiddleware)` globally. All `GET`, `HEAD`, `OPTIONS`, and `WeakSet`-whitelisted internal requests pass through; mutations are filtered as follows:
+- **Build-time precompilation & compression**: `bun run build:content` compiles all Markdown under `content/` into `src/generated/seed-archive.deflate.ts` using `deflate-raw` + Base64; at runtime `archive-loader.ts` lazily inflates it via Workers-native `DecompressionStream("deflate-raw")` and caches the result.
+- **Idempotent fingerprinting**: Computes `demo.seed_fingerprint` from `contentHash` plus uploaded media metadata stored in `plugin_kv` (`plugin_id = 'demo-mode'`, `key = 'media_manifest'`), reseeding only on change or empty DB.
+- **Ordered wipe across 17 core tables (`resetDemoDatabase`)**: Clears `entries_fts`, `comments`, `entry_tags`, `entry_translations`, `entry_stats`, `entries`, `tags`, `moments`, `friends`, `media_variants`, `media_assets`, `analytics_buckets`, `sessions`, `api_tokens`, `oauth_accounts`, `users`, and `site_settings` in foreign-key-safe order while keeping `plugin_kv` intact; merges writes via `db.batch()` and monotonically bumps `cache.epoch`.
 
-- **Blocked write prefixes** (`403 FORBIDDEN`, `messageKey: "demo.actionDisabled"`):
-  - `/v1/setup/*`, `/v1/auth/profile/*`, `/v1/users/*`, `/v1/tokens/*`
-  - `/v1/admin/plugins/*`, `/v1/admin/import/*`, `/v1/admin/media/*`, `/v1/admin/ai/*`
-- **Restricted settings keys** (`PATCH /v1/admin/settings`, `403 FORBIDDEN`, `messageKey: "demo.sensitiveSettingsDisabled"`):
-  - Blocks `corsOrigins`, `oauth`, `storage`, `ai`, `webhook`, and `turnstile`. Content creation/editing, comments, moments, friends, and theme customization remain open for visitors.
+### Database & Storage
 
-### Cron Rollback
-
-`src/index.ts` registers `cron.register("demo-mode:reset", ...)` so every Cloudflare Cron Trigger resets the database cleanly via `resetDemoDatabase(db, env)`.
-
-### Admin UI Slots (`src/admin.ts`)
-
-- `root:overlay` (`demo-mode:overlay`): Renders the demo credentials & one-click sign-in card on `/login`, and a floating demo-mode badge on authenticated Admin pages.
-- `settings:sections` (`demo-mode:settings`, `order: 15`): Adds a **Demo Mode** settings card with a confirmation-guarded **Reset now** button that calls `/api/v1/plugins/demo-mode/rollback`, silently re-authenticates the demo user, and reloads.
-
-## Database Tables & Migrations
-
-No dedicated migrations. Uploaded demo media metadata is persisted in `plugin_kv` (`plugin_id = "demo-mode"`, `key = "media_manifest"`), and the seed fingerprint is stored in `site_settings` (`demo.seed_fingerprint`).
-
-## Installation, Environment Variables & Development
-
-Install via `RIN_PLUGINS` and lock the plugin ID via `RIN_FORCE_PLUGINS` so visitors cannot disable the guardrails at runtime:
-
-```bash
-RIN_PLUGINS="openRin/plugin-demo-mode#main"
-RIN_FORCE_PLUGINS="demo-mode"
-```
-
-### Optional Environment Variables
-
-| Variable | Default | Description |
-| --- | --- | --- |
-| `RIN_DEMO_USERNAME` | `demo` | Demo admin username. |
-| `RIN_DEMO_PASSWORD` | `demo1234` | Demo admin password (the default reuses the precomputed password hash with zero extra CPU cost). |
-| `RIN_DEMO_RESET_INTERVAL` | `hourly` | Reset interval label exposed via `/info`. |
-| `RIN_DEMO_THEME` | Archive default | Overrides the default active theme ID after rollback (e.g., `shiue`). |
+No dedicated migrations. Reuses `plugin_kv` (`plugin_id = "demo-mode"`, `key = "media_manifest"`) and `site_settings` (`demo.seed_fingerprint`).
 
 ### Rebuilding Seed Content & Testing
-
-After editing files under `content/`, regenerate the precompiled seed bundle before checking or testing:
 
 ```bash
 bun install
@@ -118,3 +88,5 @@ bun run build:content
 bun run check
 bun run test
 ```
+
+</details>
