@@ -6,7 +6,7 @@ import {
   type DemoMomentSeed,
   resolveRelativeArchivePath,
 } from "./data.ts";
-import type { QueuedStatement } from "./seed-cleanup.ts";
+import { buildMultiRowInsertStatements, type QueuedStatement } from "./seed-cleanup.ts";
 
 export interface BuildSocialContentOptions {
   moments: readonly DemoMomentSeed[];
@@ -64,26 +64,31 @@ export async function buildSocialContentQueue(
     });
   }
 
+  const friendRows: unknown[][] = [];
+  const friendWeights: number[] = [];
   for (const friend of friends) {
-    queue.push({
-      stmt: db
-        .prepare(
-          "INSERT INTO friends (name, description, avatar_url, site_url, rss_url, user_id, status, health_status, last_checked_at, sort_order, created_at, updated_at) VALUES (?, ?, ?, ?, NULL, NULL, ?, 'healthy', ?, ?, ?, ?)",
-        )
-        .bind(
-          friend.name,
-          friend.desc,
-          friend.avatar,
-          friend.url,
-          friend.status ?? "approved",
-          nowIso,
-          friend.sortOrder,
-          nowIso,
-          nowIso,
-        ),
-      weightChars: friend.name.length + friend.desc.length + friend.url.length + 128,
-    });
+    friendRows.push([
+      friend.name,
+      friend.desc,
+      friend.avatar,
+      friend.url,
+      friend.status ?? "approved",
+      nowIso,
+      friend.sortOrder,
+      nowIso,
+      nowIso,
+    ]);
+    friendWeights.push(friend.name.length + friend.desc.length + friend.url.length + 128);
   }
+  queue.push(
+    ...buildMultiRowInsertStatements(db, {
+      prefix:
+        "INSERT INTO friends (name, description, avatar_url, site_url, rss_url, user_id, status, health_status, last_checked_at, sort_order, created_at, updated_at)",
+      rowPlaceholder: "(?, ?, ?, ?, NULL, NULL, ?, 'healthy', ?, ?, ?, ?)",
+      rows: friendRows,
+      rowWeights: friendWeights,
+    }),
+  );
 
   return queue;
 }

@@ -2,21 +2,23 @@ import type { RinD1Database } from "@openrin/contracts";
 import { getDemoCredentials } from "./config.ts";
 import { generateOpaqueToken } from "./crypto.ts";
 import { type DemoMediaManifestEntry, loadDemoSeedData } from "./data.ts";
-import { buildEntryContentQueue, seedEntries } from "./seed-archive.ts";
+import { buildEntryContentQueue, prepareEntryInserts } from "./seed-archive.ts";
 import { buildSocialContentQueue, seedComments } from "./seed-social.ts";
 import {
   buildSettingsAndTagsQueue,
   executeBatchedStatements,
+  executeBatchedStatementsWithResults,
   getCachedPasswordHash,
   wipeTablesAndSeedAdmin,
 } from "./seed-cleanup.ts";
 import {
+  buildMediaVariantQueue,
   computeSeedFingerprint,
   DEMO_PLUGIN_ID,
   MEDIA_MANIFEST_KEY,
   parseMediaManifestJson,
+  prepareMediaAssetInserts,
   readMediaManifest,
-  seedMediaAssets,
   writeMediaManifestEntry,
 } from "./seed-media.ts";
 
@@ -61,18 +63,25 @@ export async function resetDemoDatabase(
   // Batch 2: Wipe tables + insert admin user
   const authorId = await wipeTablesAndSeedAdmin(db, creds.username, passwordHash, nowIso);
 
-  // Batch 3: Insert all valid media_assets in 1 batch
-  const { mediaUrlMap, variantQueue } = await seedMediaAssets(
-    db,
-    mediaManifest,
-    seedData.images,
-    authorId,
-    nowIso,
-  );
-
-  // Batch 4: Insert media_variants + site_settings + unique tags
+  // Batch 3: Insert media_assets + entries (posts + pages) in 1 batch
+  const mediaPrep = prepareMediaAssetInserts(db, mediaManifest, seedData.images, authorId, nowIso);
   const allEntries = [...seedData.posts, ...seedData.pages];
-  const settingsAndTagsQueue = await buildSettingsAndTagsQueue(db, {
+  const entryStmts = prepareEntryInserts(db, allEntries, authorId, mediaPrep.mediaUrlMap);
+  const batch3Stmts = [...mediaPrep.stmts, ...entryStmts];
+  const batch3Results =
+    batch3Stmts.length > 0 ? await db.batch<{ id: number }>(batch3Stmts) : [];
+
+  const mediaResults = batch3Results.slice(0, mediaPrep.stmts.length);
+  const entryResults = batch3Results.slice(mediaPrep.stmts.length);
+  const variantQueue = buildMediaVariantQueue(db, mediaPrep.validMedia, mediaResults, nowIso);
+  const entryIdBySlug = new Map<string, number>();
+  allEntries.forEach((entry, idx) => {
+    const id = entryResults[idx]?.results?.[0]?.id;
+    if (id) entryIdBySlug.set(entry.slug, id);
+  });
+
+  // Batch 4: Packed multi-row media_variants + site_settings + unique tags (RETURNING id, slug)
+  const { settingsQueue, tagQueue } = await buildSettingsAndTagsQueue(db, {
     env,
     nextEpoch,
     signingSecret,
@@ -81,24 +90,33 @@ export async function resetDemoDatabase(
     allEntries,
     nowIso,
   });
-  await executeBatchedStatements(db, [...variantQueue, ...settingsAndTagsQueue]);
+  const batch4Queue = [...variantQueue, ...settingsQueue, ...tagQueue];
+  const batch4Results = await executeBatchedStatementsWithResults<{ id: number; slug: string }>(
+    db,
+    batch4Queue,
+  );
+  const tagResults = batch4Results.slice(variantQueue.length + settingsQueue.length);
+  const tagIdBySlug = new Map<string, number>();
+  for (const res of tagResults) {
+    for (const row of res.results ?? []) {
+      if (row.id && row.slug) tagIdBySlug.set(row.slug, row.id);
+    }
+  }
 
-  // Batch 5: Insert all entries (posts + pages) in 1 batch
-  const entryIdBySlug = await seedEntries(db, allEntries, authorId, mediaUrlMap);
-
-  // Batches 6..N: Queue all translations, entry_tags, entries_fts, entry_stats, moments, friends
+  // Batches 5..N: Queue translations, entries_fts, packed entry_tags/entry_stats/friends, moments
   const contentQueue = [
     ...(await buildEntryContentQueue(db, {
       allEntries,
       entryIdBySlug,
-      mediaUrlMap,
+      tagIdBySlug,
+      mediaUrlMap: mediaPrep.mediaUrlMap,
       nowIso,
     })),
     ...(await buildSocialContentQueue(db, {
       moments: seedData.moments,
       friends: seedData.friends,
       authorId,
-      mediaUrlMap,
+      mediaUrlMap: mediaPrep.mediaUrlMap,
       nowIso,
     })),
   ];

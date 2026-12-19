@@ -25,6 +25,7 @@ const RESET_TABLES_IN_ORDER = [
 
 const MAX_BATCH_STATEMENTS = 40;
 const MAX_BATCH_PAYLOAD_CHARS = 250_000;
+export const MAX_D1_BINDS_PER_STATEMENT = 100;
 
 const DEFAULT_DEMO_MODULES: Record<string, boolean> = {
   "admin-console": true,
@@ -95,11 +96,52 @@ async function getFooterHtml(prebuiltFooterHtml?: string): Promise<string> {
   return cachedFooterHtml;
 }
 
-export async function executeBatchedStatements(
+export function buildMultiRowInsertStatements(
+  db: RinD1Database,
+  options: {
+    prefix: string;
+    rowPlaceholder: string;
+    suffix?: string;
+    rows: readonly (readonly unknown[])[];
+    rowWeights?: readonly number[];
+    defaultRowWeight?: number;
+  },
+): QueuedStatement[] {
+  const { prefix, rowPlaceholder, suffix, rows, rowWeights, defaultRowWeight = 64 } = options;
+  if (rows.length === 0) return [];
+  const bindsPerRow = rows[0]!.length;
+  if (bindsPerRow <= 0) return [];
+
+  const maxRowsPerStmt = Math.max(1, Math.floor(MAX_D1_BINDS_PER_STATEMENT / bindsPerRow));
+  const out: QueuedStatement[] = [];
+
+  for (let i = 0; i < rows.length; i += maxRowsPerStmt) {
+    const chunk = rows.slice(i, i + maxRowsPerStmt);
+    const placeholders = chunk.map(() => rowPlaceholder).join(", ");
+    const sql = suffix
+      ? `${prefix} VALUES ${placeholders} ${suffix}`
+      : `${prefix} VALUES ${placeholders}`;
+    const binds: unknown[] = [];
+    let weightChars = 0;
+    for (let j = 0; j < chunk.length; j++) {
+      binds.push(...chunk[j]!);
+      weightChars += rowWeights?.[i + j] ?? defaultRowWeight;
+    }
+    out.push({
+      stmt: db.prepare(sql).bind(...binds),
+      weightChars,
+    });
+  }
+
+  return out;
+}
+
+export async function executeBatchedStatementsWithResults<T = Record<string, unknown>>(
   db: RinD1Database,
   items: readonly QueuedStatement[],
-): Promise<void> {
-  if (items.length === 0) return;
+): Promise<Array<{ results?: T[] }>> {
+  if (items.length === 0) return [];
+  const allResults: Array<{ results?: T[] }> = [];
   let chunk: RinD1PreparedStatement[] = [];
   let chunkChars = 0;
 
@@ -108,7 +150,7 @@ export async function executeBatchedStatements(
       chunk.length > 0 &&
       (chunk.length >= MAX_BATCH_STATEMENTS || chunkChars + item.weightChars > MAX_BATCH_PAYLOAD_CHARS)
     ) {
-      await db.batch(chunk);
+      allResults.push(...((await db.batch<T>(chunk)) as Array<{ results?: T[] }>));
       chunk = [];
       chunkChars = 0;
     }
@@ -116,8 +158,16 @@ export async function executeBatchedStatements(
     chunkChars += item.weightChars;
   }
   if (chunk.length > 0) {
-    await db.batch(chunk);
+    allResults.push(...((await db.batch<T>(chunk)) as Array<{ results?: T[] }>));
   }
+  return allResults;
+}
+
+export async function executeBatchedStatements(
+  db: RinD1Database,
+  items: readonly QueuedStatement[],
+): Promise<void> {
+  await executeBatchedStatementsWithResults(db, items);
 }
 
 export async function wipeTablesAndSeedAdmin(
@@ -163,7 +213,7 @@ export interface BuildSettingsAndTagsOptions {
 export async function buildSettingsAndTagsQueue(
   db: RinD1Database,
   options: BuildSettingsAndTagsOptions,
-): Promise<QueuedStatement[]> {
+): Promise<{ settingsQueue: QueuedStatement[]; tagQueue: QueuedStatement[] }> {
   const { env, nextEpoch, signingSecret, seedFingerprint, prebuiltFooterHtml, allEntries, nowIso } =
     options;
 
@@ -191,6 +241,14 @@ export async function buildSettingsAndTagsQueue(
     ["demo.seed_fingerprint", seedFingerprint, 0],
   ];
 
+  const serializedSettings: Array<[string, string, number, string]> = [];
+  const settingWeights: number[] = [];
+  for (const [key, value, isPublic] of settingsRows) {
+    const json = JSON.stringify(value);
+    serializedSettings.push([key, json, isPublic, nowIso]);
+    settingWeights.push(key.length + json.length + 64);
+  }
+
   const uniqueTags = new Map<string, { name: string; createdAt: string }>();
   for (const entry of allEntries) {
     for (const tagName of entry.tags) {
@@ -201,25 +259,26 @@ export async function buildSettingsAndTagsQueue(
     }
   }
 
-  return [
-    ...settingsRows.map(([key, value, isPublic]) => {
-      const json = JSON.stringify(value);
-      return {
-        stmt: db
-          .prepare(
-            "INSERT INTO site_settings (key, value_json, is_public, updated_at) VALUES (?, ?, ?, ?)",
-          )
-          .bind(key, json, isPublic, nowIso),
-        weightChars: key.length + json.length + 64,
-      };
+  const tagRows: Array<[string, string, string]> = [];
+  const tagWeights: number[] = [];
+  for (const [tagSlug, info] of uniqueTags.entries()) {
+    tagRows.push([tagSlug, info.name, info.createdAt]);
+    tagWeights.push(tagSlug.length + info.name.length + 64);
+  }
+
+  return {
+    settingsQueue: buildMultiRowInsertStatements(db, {
+      prefix: "INSERT INTO site_settings (key, value_json, is_public, updated_at)",
+      rowPlaceholder: "(?, ?, ?, ?)",
+      rows: serializedSettings,
+      rowWeights: settingWeights,
     }),
-    ...[...uniqueTags.entries()].map(([tagSlug, info]) => ({
-      stmt: db
-        .prepare(
-          "INSERT INTO tags (slug, name, created_at) VALUES (?, ?, ?) ON CONFLICT(slug) DO NOTHING",
-        )
-        .bind(tagSlug, info.name, info.createdAt),
-      weightChars: tagSlug.length + info.name.length + 64,
-    })),
-  ];
+    tagQueue: buildMultiRowInsertStatements(db, {
+      prefix: "INSERT INTO tags (slug, name, created_at)",
+      rowPlaceholder: "(?, ?, ?)",
+      suffix: "ON CONFLICT(slug) DO UPDATE SET name = tags.name RETURNING id, slug",
+      rows: tagRows,
+      rowWeights: tagWeights,
+    }),
+  };
 }
