@@ -4,10 +4,14 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { RinD1Database, RinD1PreparedStatement } from "@openrin/contracts";
 import { RENDER_VERSION } from "@openrin/markdown/edge";
-import { getDemoSeedArchive } from "../server/data.ts";
+import { type DemoMediaManifestEntry, getDemoSeedArchive } from "../server/data.ts";
 import { demoApiMiddleware } from "../server/guard.ts";
 import plugin, { createDemoApiRoutes } from "../index.ts";
-import { resetDemoDatabase, seedDemoIfUninitialized } from "../server/seed.ts";
+import {
+  resetDemoDatabase,
+  seedDemoIfUninitialized,
+  writeMediaManifestEntry,
+} from "../server/seed.ts";
 import { seedComments } from "../server/seed-social.ts";
 
 const SCHEMA_SQL = `
@@ -153,10 +157,21 @@ CREATE TABLE site_settings (
 CREATE VIRTUAL TABLE entries_fts USING fts5(entry_id UNINDEXED, locale UNINDEXED, title, summary, plain_text);
 `;
 
-function createMockD1(sqlite: Database): RinD1Database & { subrequests: number } {
+interface MockD1 extends RinD1Database {
+  subrequests: number;
+  statements: Array<{ sql: string; bindCount: number }>;
+  resetMetrics(): void;
+}
+
+function createMockD1(sqlite: Database): MockD1 {
   let inBatch = false;
-  const db: RinD1Database & { subrequests: number } = {
+  const db: MockD1 = {
     subrequests: 0,
+    statements: [],
+    resetMetrics() {
+      db.subrequests = 0;
+      db.statements = [];
+    },
     prepare: (q) => makeStmt(q),
     async batch(stmts) {
       db.subrequests += 1;
@@ -177,10 +192,12 @@ function createMockD1(sqlite: Database): RinD1Database & { subrequests: number }
     },
     async first<T = Record<string, unknown>>() {
       if (!inBatch) db.subrequests += 1;
+      db.statements.push({ sql, bindCount: bound.length });
       return (sqlite.prepare(sql).get(...(bound as [])) as T | null) ?? null;
     },
     async all<T = Record<string, unknown>>() {
       if (!inBatch) db.subrequests += 1;
+      db.statements.push({ sql, bindCount: bound.length });
       const trimmed = sql.trimStart().toUpperCase();
       const isDml = trimmed.startsWith("INSERT") || trimmed.startsWith("DELETE");
       if (isDml && !/\bRETURNING\b/i.test(sql)) {
@@ -191,6 +208,7 @@ function createMockD1(sqlite: Database): RinD1Database & { subrequests: number }
     },
     async run() {
       if (!inBatch) db.subrequests += 1;
+      db.statements.push({ sql, bindCount: bound.length });
       sqlite.prepare(sql).run(...(bound as []));
       return { results: [], success: true };
     },
@@ -407,13 +425,45 @@ describe("@openrin/plugin-demo-mode", () => {
     );
 
     expect(plugin.id).toBe("demo-mode");
-    db.subrequests = 0;
+    db.resetMetrics();
     await resetDemoDatabase(db, {});
-    expect(db.subrequests).toBeLessThanOrEqual(25);
+    // Merged Batch 3 + packed multi-row inserts keep RTTs and statement count well below legacy 21 / 337
+    expect(db.subrequests).toBeLessThanOrEqual(18);
+    expect(db.statements.length).toBeLessThanOrEqual(190);
+    expect(Math.max(...db.statements.map((s) => s.bindCount))).toBeLessThanOrEqual(100);
+    expect(
+      db.statements.some((s) => /SELECT\s+id\s+FROM\s+tags\s+WHERE\s+slug\s*=/i.test(s.sql)),
+    ).toBe(false);
     const epochRow = sqlite
       .query("SELECT value_json FROM site_settings WHERE key = 'cache.epoch'")
       .get() as { value_json: string };
     expect(JSON.parse(epochRow.value_json)).toBe(3);
+
+    // Seeded table parity for packed multi-row inserts
+    const tableCounts = {
+      settings: (sqlite.query("SELECT COUNT(*) AS c FROM site_settings").get() as { c: number }).c,
+      tags: (sqlite.query("SELECT COUNT(*) AS c FROM tags").get() as { c: number }).c,
+      entryTags: (sqlite.query("SELECT COUNT(*) AS c FROM entry_tags").get() as { c: number }).c,
+      entryStats: (sqlite.query("SELECT COUNT(*) AS c FROM entry_stats").get() as { c: number }).c,
+      friends: (sqlite.query("SELECT COUNT(*) AS c FROM friends").get() as { c: number }).c,
+      moments: (sqlite.query("SELECT COUNT(*) AS c FROM moments").get() as { c: number }).c,
+      fts: (sqlite.query("SELECT COUNT(*) AS c FROM entries_fts").get() as { c: number }).c,
+    };
+    expect(tableCounts).toEqual({
+      settings: 14,
+      tags: 42,
+      entryTags: 54,
+      entryStats: 19,
+      friends: 5,
+      moments: 8,
+      fts: 38,
+    });
+    const orphanEntryTags = sqlite
+      .query(
+        "SELECT COUNT(*) AS c FROM entry_tags et LEFT JOIN tags t ON et.tag_id = t.id WHERE t.id IS NULL",
+      )
+      .get() as { c: number };
+    expect(orphanEntryTags.c).toBe(0);
 
     // plugin_kv survives reset and restores all 31 media_assets & /blob/ covers
     const restoredAssets = sqlite.query("SELECT COUNT(*) AS c FROM media_assets").get() as { c: number };
@@ -593,5 +643,68 @@ describe("@openrin/plugin-demo-mode", () => {
       { id: 2, parent_id: 1, user_id: 1, content: "depth 1 reply" },
       { id: 3, parent_id: 2, user_id: null, content: "depth 2 reply" },
     ]);
+  });
+
+  test("writeMediaManifestEntry performs 1-RTT atomic json_set upserts across special keys and corrupt JSON", async () => {
+    const sqlite = new Database(":memory:");
+    sqlite.exec(SCHEMA_SQL);
+    const db = createMockD1(sqlite);
+
+    const specialKeys = [
+      "posts/foo.bar/cover.v1.jpg",
+      'posts/"quoted"/img.jpg',
+      "posts/[draft]/img[0].jpg",
+      "posts/$1/it's.jpg",
+      "posts/a\\b/c.jpg",
+      "posts/中文/封面.jpg",
+    ];
+
+    const makeEntry = (archivePath: string, width: number | null = 1200): DemoMediaManifestEntry =>
+      ({
+        archivePath,
+        sha256: `sha-${archivePath}`,
+        assetId: `id-${archivePath}`,
+        key: `uploads/${archivePath}`,
+        url: `/blob/uploads/${archivePath}`,
+        mimeType: "image/jpeg",
+        sizeBytes: 1024,
+        width,
+        height: width === null ? null : 800,
+        variants: [],
+      }) as DemoMediaManifestEntry;
+
+    // Insert all special keys; each call must be exactly 1 DB subrequest and preserve prior keys
+    for (let i = 0; i < specialKeys.length; i++) {
+      const key = specialKeys[i]!;
+      db.resetMetrics();
+      const result = await writeMediaManifestEntry(db, makeEntry(key, i === 0 ? null : 1200));
+      expect(db.subrequests).toBe(1);
+      expect(Object.keys(result).length).toBe(i + 1);
+      expect(result[key]?.archivePath).toBe(key);
+      if (i === 0) {
+        expect("width" in result[key]!).toBe(true);
+        expect(result[key]?.width).toBeNull();
+        expect(result[key]?.height).toBeNull();
+      }
+    }
+
+    // Overwrite an existing special key cleanly in 1 RTT without losing siblings
+    db.resetMetrics();
+    const updated = await writeMediaManifestEntry(db, makeEntry(specialKeys[1]!, null));
+    expect(db.subrequests).toBe(1);
+    expect(Object.keys(updated).length).toBe(specialKeys.length);
+    expect(updated[specialKeys[1]!]?.width).toBeNull();
+    expect(updated[specialKeys[1]!]?.height).toBeNull();
+
+    // Recover cleanly from corrupted or non-object JSON stored in plugin_kv
+    for (const badJson of ["not-json", "[]", "null", "123", '"str"']) {
+      sqlite
+        .query("UPDATE plugin_kv SET value_json = ? WHERE plugin_id = ? AND key = ?")
+        .run(badJson, "demo-mode", "media_manifest");
+      db.resetMetrics();
+      const recovered = await writeMediaManifestEntry(db, makeEntry("posts/ok.jpg", 640));
+      expect(db.subrequests).toBe(1);
+      expect(recovered).toEqual({ "posts/ok.jpg": makeEntry("posts/ok.jpg", 640) });
+    }
   });
 });

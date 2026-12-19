@@ -1,6 +1,6 @@
-import type { RinD1Database } from "@openrin/contracts";
+import type { RinD1Database, RinD1PreparedStatement } from "@openrin/contracts";
 import type { DemoMediaManifestEntry, SeedImageSpec } from "./data.ts";
-import type { QueuedStatement } from "./seed-cleanup.ts";
+import { buildMultiRowInsertStatements, type QueuedStatement } from "./seed-cleanup.ts";
 
 export const DEMO_PLUGIN_ID = "demo-mode";
 export const MEDIA_MANIFEST_KEY = "media_manifest";
@@ -37,19 +37,39 @@ export async function writeMediaManifestEntry(
   db: RinD1Database,
   entry: DemoMediaManifestEntry,
 ): Promise<Record<string, DemoMediaManifestEntry>> {
-  const current = await readMediaManifest(db);
-  const next: Record<string, DemoMediaManifestEntry> = {
-    ...current,
-    [entry.archivePath]: entry,
-  };
+  const entryJson = JSON.stringify(entry);
+  // SQLite JSON path double-quoted labels use JSON string escaping (\" and \\),
+  // which handles dots, brackets, quotes, backslashes, and unicode safely.
+  const jsonPath = `$.${JSON.stringify(entry.archivePath)}`;
   const nowIso = new Date().toISOString();
-  await db
+  const row = await db
     .prepare(
-      "INSERT INTO plugin_kv (plugin_id, key, value_json, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(plugin_id, key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at",
+      `INSERT INTO plugin_kv (plugin_id, key, value_json, updated_at)
+       VALUES (?, ?, json_object(?, json(?)), ?)
+       ON CONFLICT(plugin_id, key) DO UPDATE SET
+         value_json = json_set(
+           CASE
+             WHEN json_valid(plugin_kv.value_json)
+             THEN CASE WHEN json_type(plugin_kv.value_json) = 'object' THEN plugin_kv.value_json ELSE '{}' END
+             ELSE '{}'
+           END,
+           ?,
+           json(?)
+         ),
+         updated_at = excluded.updated_at
+       RETURNING value_json`,
     )
-    .bind(DEMO_PLUGIN_ID, MEDIA_MANIFEST_KEY, JSON.stringify(next), nowIso)
-    .run();
-  return next;
+    .bind(
+      DEMO_PLUGIN_ID,
+      MEDIA_MANIFEST_KEY,
+      entry.archivePath,
+      entryJson,
+      nowIso,
+      jsonPath,
+      entryJson,
+    )
+    .first<{ value_json?: string }>();
+  return row?.value_json ? parseMediaManifestJson(row.value_json) : { [entry.archivePath]: entry };
 }
 
 export function computeSeedFingerprint(
@@ -69,72 +89,76 @@ export function computeSeedFingerprint(
   return `${contentHash}:${(h >>> 0).toString(16).padStart(8, "0")}`;
 }
 
-export async function seedMediaAssets(
+export function prepareMediaAssetInserts(
   db: RinD1Database,
   mediaManifest: Record<string, DemoMediaManifestEntry>,
   images: Record<string, SeedImageSpec>,
   authorId: number,
   nowIso: string,
-): Promise<{
+): {
+  validMedia: DemoMediaManifestEntry[];
   mediaUrlMap: Map<string, string>;
-  variantQueue: QueuedStatement[];
-}> {
+  stmts: RinD1PreparedStatement[];
+} {
   const validMedia = Object.values(mediaManifest).filter((entry) => {
     const spec = images[entry.archivePath];
     return Boolean(spec && spec.sha256 === entry.sha256);
   });
 
   const mediaUrlMap = new Map<string, string>();
-  const variantQueue: QueuedStatement[] = [];
-  if (validMedia.length === 0) {
-    return { mediaUrlMap, variantQueue };
-  }
+  const stmts = validMedia.map((entry) => {
+    const spec = images[entry.archivePath]!;
+    mediaUrlMap.set(entry.archivePath, entry.url);
+    return db
+      .prepare(
+        "INSERT INTO media_assets (key, url, mime_type, size_bytes, storage_backend, uploader_id, created_at, width, height) VALUES (?, ?, ?, ?, 'r2', ?, ?, ?, ?) RETURNING id",
+      )
+      .bind(
+        entry.key,
+        entry.url,
+        entry.mimeType,
+        entry.sizeBytes,
+        authorId,
+        nowIso,
+        entry.width ?? spec.width,
+        entry.height ?? spec.height,
+      );
+  });
 
-  const insertedAssets = await db.batch<{ id: number }>(
-    validMedia.map((entry) => {
-      const spec = images[entry.archivePath]!;
-      return db
-        .prepare(
-          "INSERT INTO media_assets (key, url, mime_type, size_bytes, storage_backend, uploader_id, created_at, width, height) VALUES (?, ?, ?, ?, 'r2', ?, ?, ?, ?) RETURNING id",
-        )
-        .bind(
-          entry.key,
-          entry.url,
-          entry.mimeType,
-          entry.sizeBytes,
-          authorId,
-          nowIso,
-          entry.width ?? spec.width,
-          entry.height ?? spec.height,
-        );
-    }),
-  );
+  return { validMedia, mediaUrlMap, stmts };
+}
+
+export function buildMediaVariantQueue(
+  db: RinD1Database,
+  validMedia: readonly DemoMediaManifestEntry[],
+  insertedAssets: readonly { results?: Array<{ id: number }> }[],
+  nowIso: string,
+): QueuedStatement[] {
+  const variantRows: unknown[][] = [];
 
   validMedia.forEach((entry, idx) => {
     const assetId = insertedAssets[idx]?.results?.[0]?.id;
     if (!assetId) return;
-    mediaUrlMap.set(entry.archivePath, entry.url);
     for (const variant of entry.variants) {
-      variantQueue.push({
-        stmt: db
-          .prepare(
-            "INSERT INTO media_variants (asset_id, preset, width, height, key, url, mime_type, size_bytes, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-          )
-          .bind(
-            assetId,
-            variant.preset,
-            variant.width,
-            variant.height,
-            variant.key,
-            variant.url,
-            variant.mimeType,
-            variant.sizeBytes,
-            nowIso,
-          ),
-        weightChars: 240,
-      });
+      variantRows.push([
+        assetId,
+        variant.preset,
+        variant.width,
+        variant.height,
+        variant.key,
+        variant.url,
+        variant.mimeType,
+        variant.sizeBytes,
+        nowIso,
+      ]);
     }
   });
 
-  return { mediaUrlMap, variantQueue };
+  return buildMultiRowInsertStatements(db, {
+    prefix:
+      "INSERT INTO media_variants (asset_id, preset, width, height, key, url, mime_type, size_bytes, created_at)",
+    rowPlaceholder: "(?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    rows: variantRows,
+    defaultRowWeight: 240,
+  });
 }
