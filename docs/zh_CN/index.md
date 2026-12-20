@@ -18,6 +18,10 @@
 >   - `/v1/admin/ai/*`
 > - **受限的设置更新字段**（`PATCH /v1/admin/settings`，返回 `403 FORBIDDEN`）：禁止修改 `corsOrigins`、`oauth`、`storage`、`ai`、`webhook`、`turnstile`；站点基本信息、主题外观、文章、随笔、标签、评论与友链等日常编辑保持开放。
 
+## 界面预览
+
+![Demo Mode 管理后台扩展设置与右下角每小时自动重置标识](/screenshots/plugin-demo-mode-admin.webp)
+
 ## 安装与环境变量
 
 ### 1. 安装并强制锁定

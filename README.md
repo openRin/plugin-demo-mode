@@ -9,6 +9,10 @@ Official Demo Mode sandbox plugin for [Rin](https://github.com/openRin/Rin).
 - **Safety Guardrails**: Globally blocks setup, password/profile edits, user/API token mutations, plugin installs, imports, media uploads, AI endpoints, and sensitive settings (`corsOrigins`, `oauth`, `storage`, `ai`, `webhook`, `turnstile`) while leaving content and theme customization open.
 - **Admin UX**: Displays a one-click demo login card on `/admin/login`, a floating demo badge inside the Admin SPA, and a confirmation-guarded rollback card in Settings.
 
+## Preview
+
+<a href="https://docs.openrin.org/screenshots/plugin-demo-mode-admin.webp"><img src="https://docs.openrin.org/screenshots/plugin-demo-mode-admin-1440w.webp" alt="Demo Mode admin extension settings panel and hourly auto-reset corner badge" /></a>
+
 ## Installation
 
 Install via `RIN_PLUGINS` and lock the module via `RIN_FORCE_PLUGINS` so it cannot be disabled at runtime:

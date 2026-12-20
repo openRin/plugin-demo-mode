@@ -18,6 +18,10 @@
 >   - `/v1/admin/ai/*`
 > - **Restricted settings keys** (`PATCH /v1/admin/settings`, `403 FORBIDDEN`): Blocks `corsOrigins`, `oauth`, `storage`, `ai`, `webhook`, and `turnstile`. General site metadata, themes, posts, moments, tags, comments, and friends remain open for visitors.
 
+## Preview
+
+![Demo Mode admin extension settings panel and hourly auto-reset corner badge](/screenshots/plugin-demo-mode-admin.webp)
+
 ## Installation & Environment Variables
 
 ### 1. Install & Force-Lock
