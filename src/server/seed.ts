@@ -3,6 +3,7 @@ import { getDemoCredentials } from "./config.ts";
 import { generateOpaqueToken } from "./crypto.ts";
 import { type DemoMediaManifestEntry, loadDemoSeedData } from "./data.ts";
 import { buildEntryContentQueue, prepareEntryInserts } from "./seed-archive.ts";
+import { seedInstalledEcosystemPlugins } from "./seed-ecosystem.ts";
 import { buildSocialContentQueue, seedComments } from "./seed-social.ts";
 import {
   buildSettingsAndTagsQueue,
@@ -27,31 +28,45 @@ export { computeSeedFingerprint, readMediaManifest, writeMediaManifestEntry };
 async function readInitialStateForReset(db: RinD1Database): Promise<{
   prevEpoch: number;
   mediaManifest: Record<string, DemoMediaManifestEntry>;
+  existingTables: Set<string>;
 }> {
   try {
-    const res = await db.batch<{ value_json?: string }>([
+    const res = await db.batch<{ value_json?: string; name?: string }>([
       db.prepare("SELECT value_json FROM site_settings WHERE key = ? LIMIT 1").bind("cache.epoch"),
       db
         .prepare("SELECT value_json FROM plugin_kv WHERE plugin_id = ? AND key = ? LIMIT 1")
         .bind(DEMO_PLUGIN_ID, MEDIA_MANIFEST_KEY),
+      db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'"),
     ]);
     const epochRaw = res[0]?.results?.[0]?.value_json;
     const parsedEpoch = epochRaw ? Number(JSON.parse(epochRaw)) : 0;
     const prevEpoch = Number.isFinite(parsedEpoch) && parsedEpoch > 0 ? parsedEpoch : 0;
     const mediaManifest = parseMediaManifestJson(res[1]?.results?.[0]?.value_json);
-    return { prevEpoch, mediaManifest };
+    const existingTables = new Set(
+      (res[2]?.results ?? []).map((r) => String(r.name ?? "")).filter(Boolean),
+    );
+    return { prevEpoch, mediaManifest, existingTables };
   } catch {
-    return { prevEpoch: 0, mediaManifest: await readMediaManifest(db) };
+    return {
+      prevEpoch: 0,
+      mediaManifest: await readMediaManifest(db),
+      existingTables: new Set<string>(),
+    };
   }
 }
 
 export async function resetDemoDatabase(
   db: RinD1Database,
   env: Record<string, unknown>,
-  preloaded?: { prevEpoch: number; mediaManifest: Record<string, DemoMediaManifestEntry> },
+  preloaded?: {
+    prevEpoch: number;
+    mediaManifest: Record<string, DemoMediaManifestEntry>;
+    existingTables?: ReadonlySet<string>;
+  },
 ): Promise<{ cacheEpoch: number }> {
   const creds = getDemoCredentials(env);
-  const { prevEpoch, mediaManifest } = preloaded ?? (await readInitialStateForReset(db));
+  const { prevEpoch, mediaManifest, existingTables } =
+    preloaded ?? (await readInitialStateForReset(db));
   const nextEpoch = Math.max(1, prevEpoch + 1);
   const nowIso = new Date().toISOString();
   const seedData = await loadDemoSeedData();
@@ -125,6 +140,13 @@ export async function resetDemoDatabase(
   // Final batches: comments (top-level then nested replies by BFS depth)
   await seedComments(db, seedData.comments, entryIdBySlug, authorId, creds.username);
 
+  // Conditionally seed & reset installed official ecosystem plugins
+  await seedInstalledEcosystemPlugins(db, {
+    entryIdBySlug,
+    nowIso,
+    existingTables: existingTables ?? new Set<string>(),
+  });
+
   return { cacheEpoch: nextEpoch };
 }
 
@@ -137,15 +159,17 @@ export async function seedDemoIfUninitialized(
   let storedFingerprint = "";
   let prevEpoch = 0;
   let mediaManifest: Record<string, DemoMediaManifestEntry> = {};
+  let existingTables = new Set<string>();
 
   try {
-    const res = await db.batch<{ key?: string; value_json?: string }>([
+    const res = await db.batch<{ key?: string; value_json?: string; name?: string }>([
       db.prepare(
         "SELECT key, value_json FROM site_settings WHERE key IN ('site.initialized', 'demo.seed_fingerprint', 'cache.epoch')",
       ),
       db
         .prepare("SELECT value_json FROM plugin_kv WHERE plugin_id = ? AND key = ? LIMIT 1")
         .bind(DEMO_PLUGIN_ID, MEDIA_MANIFEST_KEY),
+      db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'"),
     ]);
     for (const row of res[0]?.results ?? []) {
       if (row.key === "site.initialized") {
@@ -158,6 +182,9 @@ export async function seedDemoIfUninitialized(
       }
     }
     mediaManifest = parseMediaManifestJson(res[1]?.results?.[0]?.value_json);
+    existingTables = new Set(
+      (res[2]?.results ?? []).map((r) => String(r.name ?? "")).filter(Boolean),
+    );
   } catch {
     initialized = false;
     mediaManifest = await readMediaManifest(db);
@@ -168,6 +195,6 @@ export async function seedDemoIfUninitialized(
     return { seeded: false };
   }
 
-  const res = await resetDemoDatabase(db, env, { prevEpoch, mediaManifest });
+  const res = await resetDemoDatabase(db, env, { prevEpoch, mediaManifest, existingTables });
   return { seeded: true, cacheEpoch: res.cacheEpoch };
 }

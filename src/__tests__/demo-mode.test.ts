@@ -450,7 +450,7 @@ describe("@openrin/plugin-demo-mode", () => {
       fts: (sqlite.query("SELECT COUNT(*) AS c FROM entries_fts").get() as { c: number }).c,
     };
     expect(tableCounts).toEqual({
-      settings: 14,
+      settings: 15,
       tags: 42,
       entryTags: 54,
       entryStats: 19,
@@ -544,6 +544,7 @@ describe("@openrin/plugin-demo-mode", () => {
     for (const url of [
       "https://demo.openrin.org/api/v1/users",
       "https://demo.openrin.org/api/v1/admin/media/upload",
+      "https://demo.openrin.org/api/v1/admin/db-migrator/start",
     ]) {
       const blockedReq = new Request(url, { method: "POST" });
       const blockedRes = await mw(
@@ -706,5 +707,75 @@ describe("@openrin/plugin-demo-mode", () => {
       expect(db.subrequests).toBe(1);
       expect(recovered).toEqual({ "posts/ok.jpg": makeEntry("posts/ok.jpg", 640) });
     }
+  });
+
+  test("resetDemoDatabase seeds and resets installed official ecosystem plugins cleanly", async () => {
+    const sqlite = new Database(":memory:");
+    sqlite.exec(SCHEMA_SQL);
+    sqlite.exec(`
+CREATE TABLE entry_reactions (entry_id INTEGER NOT NULL, reaction_key TEXT NOT NULL, count INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL, PRIMARY KEY (entry_id, reaction_key));
+CREATE TABLE entry_reaction_votes (entry_id INTEGER NOT NULL, reaction_key TEXT NOT NULL, voter_hash TEXT NOT NULL, day_bucket TEXT NOT NULL, created_at TEXT NOT NULL, PRIMARY KEY (entry_id, reaction_key, voter_hash, day_bucket));
+CREATE TABLE plugin_mailbox_mailboxes (id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, address TEXT NOT NULL UNIQUE, label TEXT DEFAULT '' NOT NULL, icon TEXT DEFAULT '' NOT NULL, color TEXT DEFAULT '' NOT NULL, enabled INTEGER DEFAULT 1 NOT NULL, created_at TEXT DEFAULT '' NOT NULL, updated_at TEXT DEFAULT '' NOT NULL);
+CREATE TABLE plugin_mailbox_messages (id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, mailbox_id INTEGER NOT NULL, message_id TEXT DEFAULT '' NOT NULL, from_address TEXT NOT NULL, from_name TEXT DEFAULT '' NOT NULL, to_address TEXT NOT NULL, cc_json TEXT DEFAULT '[]' NOT NULL, reply_to TEXT DEFAULT '' NOT NULL, subject TEXT DEFAULT '' NOT NULL, snippet TEXT DEFAULT '' NOT NULL, text_body TEXT DEFAULT '' NOT NULL, html_body TEXT DEFAULT '' NOT NULL, headers_json TEXT DEFAULT '{}' NOT NULL, attachments_json TEXT DEFAULT '[]' NOT NULL, raw_size INTEGER DEFAULT 0 NOT NULL, is_read INTEGER DEFAULT 0 NOT NULL, received_at TEXT DEFAULT '' NOT NULL);
+CREATE TABLE plugin_mailbox_attachments (id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, message_id INTEGER NOT NULL, filename TEXT NOT NULL, content_type TEXT NOT NULL, content_id TEXT DEFAULT '' NOT NULL, disposition TEXT DEFAULT 'attachment' NOT NULL, size INTEGER DEFAULT 0 NOT NULL, storage_key TEXT DEFAULT '' NOT NULL, content_base64 TEXT DEFAULT '' NOT NULL, created_at TEXT DEFAULT '' NOT NULL);
+CREATE TABLE shortlinks (id INTEGER PRIMARY KEY AUTOINCREMENT, code TEXT NOT NULL UNIQUE, target_url TEXT NOT NULL, title TEXT NOT NULL DEFAULT '', description TEXT NOT NULL DEFAULT '', status_code INTEGER NOT NULL DEFAULT 302, enabled INTEGER NOT NULL DEFAULT 1, clicks INTEGER NOT NULL DEFAULT 0, expires_at TEXT, last_clicked_at TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+CREATE TABLE friend_circle_sources (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, site_url TEXT NOT NULL, feed_url TEXT NOT NULL UNIQUE, avatar_url TEXT NOT NULL DEFAULT '', enabled INTEGER NOT NULL DEFAULT 1, last_status TEXT NOT NULL DEFAULT 'pending', last_error TEXT NOT NULL DEFAULT '', last_fetched_at TEXT, item_count INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+CREATE TABLE friend_circle_items (id INTEGER PRIMARY KEY AUTOINCREMENT, source_id INTEGER NOT NULL, guid TEXT NOT NULL, title TEXT NOT NULL, link TEXT NOT NULL, summary TEXT NOT NULL DEFAULT '', author TEXT NOT NULL DEFAULT '', published_at TEXT NOT NULL, fetched_at TEXT NOT NULL, UNIQUE (source_id, guid));
+CREATE TABLE media_shelf_items (id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, category TEXT NOT NULL, status TEXT NOT NULL, title TEXT NOT NULL, original_title TEXT DEFAULT '' NOT NULL, cover_url TEXT DEFAULT '' NOT NULL, external_url TEXT DEFAULT '' NOT NULL, source TEXT DEFAULT 'manual' NOT NULL, source_id TEXT, progress INTEGER DEFAULT 0 NOT NULL, total_progress INTEGER DEFAULT 0 NOT NULL, rating INTEGER DEFAULT 0 NOT NULL, note TEXT DEFAULT '' NOT NULL, updated_at TEXT NOT NULL, created_at TEXT NOT NULL);
+CREATE TABLE guestbook_messages (id INTEGER PRIMARY KEY AUTOINCREMENT, author_name TEXT NOT NULL, author_email TEXT NOT NULL DEFAULT '', author_url TEXT NOT NULL DEFAULT '', mood TEXT NOT NULL DEFAULT 'sparkle', content TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'approved', is_pinned INTEGER NOT NULL DEFAULT 0, owner_reply TEXT NOT NULL DEFAULT '', replied_at TEXT, ip_hash TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL);
+CREATE TABLE guestbook_settings (key TEXT PRIMARY KEY, value_json TEXT NOT NULL, updated_at TEXT NOT NULL);
+CREATE TABLE now_profile (id INTEGER PRIMARY KEY CHECK (id = 1), emoji TEXT NOT NULL DEFAULT '', status_text TEXT NOT NULL DEFAULT '', location TEXT NOT NULL DEFAULT '', note_markdown TEXT NOT NULL DEFAULT '', sections_json TEXT NOT NULL DEFAULT '[]', updated_at TEXT NOT NULL);
+CREATE TABLE now_snapshots (id INTEGER PRIMARY KEY AUTOINCREMENT, emoji TEXT NOT NULL DEFAULT '', status_text TEXT NOT NULL DEFAULT '', location TEXT NOT NULL DEFAULT '', note_markdown TEXT NOT NULL DEFAULT '', sections_json TEXT NOT NULL DEFAULT '[]', created_at TEXT NOT NULL);
+CREATE TABLE uses_items (id INTEGER PRIMARY KEY AUTOINCREMENT, category TEXT NOT NULL, name TEXT NOT NULL, subtitle TEXT NOT NULL DEFAULT '', url TEXT NOT NULL DEFAULT '', tags_json TEXT NOT NULL DEFAULT '[]', sort_order INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+CREATE TABLE polls (id INTEGER PRIMARY KEY AUTOINCREMENT, slug TEXT NOT NULL UNIQUE, question TEXT NOT NULL, entry_slug TEXT, allow_multiple INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'active', expires_at TEXT, total_votes INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+CREATE TABLE poll_options (id INTEGER PRIMARY KEY AUTOINCREMENT, poll_id INTEGER NOT NULL, label TEXT NOT NULL, sort_order INTEGER NOT NULL DEFAULT 0, vote_count INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE poll_votes (id INTEGER PRIMARY KEY AUTOINCREMENT, poll_id INTEGER NOT NULL, option_id INTEGER NOT NULL, voter_hash TEXT NOT NULL, created_at TEXT NOT NULL);
+CREATE TABLE download_resources (id INTEGER PRIMARY KEY AUTOINCREMENT, slug TEXT NOT NULL UNIQUE, entry_slug TEXT, title TEXT NOT NULL, version TEXT, file_size TEXT, license TEXT, extract_code TEXT, note TEXT, mirrors_json TEXT NOT NULL DEFAULT '[]', download_count INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'active', sort_order INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+    `);
+    const db = createMockD1(sqlite);
+
+    await resetDemoDatabase(db, {});
+    const count = (table: string) =>
+      (sqlite.query(`SELECT COUNT(*) AS c FROM ${table}`).get() as { c: number }).c;
+
+    expect(count("entry_reactions")).toBeGreaterThanOrEqual(5);
+    expect(count("plugin_mailbox_mailboxes")).toBe(2);
+    expect(count("plugin_mailbox_messages")).toBe(4);
+    expect(count("shortlinks")).toBe(5);
+    expect(count("friend_circle_sources")).toBe(4);
+    expect(count("friend_circle_items")).toBe(6);
+    expect(count("media_shelf_items")).toBe(8);
+    expect(count("guestbook_messages")).toBe(6);
+    expect(count("guestbook_settings")).toBe(1);
+    expect(count("now_profile")).toBe(1);
+    expect(count("now_snapshots")).toBe(2);
+    expect(count("uses_items")).toBe(8);
+    expect(count("polls")).toBe(2);
+    expect(count("poll_options")).toBe(8);
+    expect(count("download_resources")).toBe(3);
+
+    const entryNoticeSetting = sqlite
+      .query("SELECT value_json FROM site_settings WHERE key = 'entryNotice.config'")
+      .get() as { value_json: string } | null;
+    expect(entryNoticeSetting).not.toBeNull();
+    expect(JSON.parse(entryNoticeSetting!.value_json).enabledOnPosts).toBe(true);
+
+    // Simulate visitor mutations, then reset again
+    sqlite.exec(`
+      INSERT INTO shortlinks (code, target_url, title, description, status_code, enabled, clicks, created_at, updated_at)
+        VALUES ('visitor', 'https://evil.example', 'Spam', '', 302, 1, 99, '', '');
+      INSERT INTO guestbook_messages (author_name, mood, content, status, ip_hash, created_at)
+        VALUES ('Visitor', 'coffee', 'hello world', 'approved', 'x', '');
+      INSERT INTO entry_reaction_votes (entry_id, reaction_key, voter_hash, day_bucket, created_at)
+        VALUES (1, 'like', 'abc', '2026-12-20', '');
+      INSERT INTO poll_votes (poll_id, option_id, voter_hash, created_at)
+        VALUES (1, 1, 'abc', '');
+    `);
+
+    await resetDemoDatabase(db, {});
+    expect(count("shortlinks")).toBe(5);
+    expect(count("guestbook_messages")).toBe(6);
+    expect(count("entry_reaction_votes")).toBe(0);
+    expect(count("poll_votes")).toBe(0);
   });
 });

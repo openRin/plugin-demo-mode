@@ -2,6 +2,7 @@ import type { RinD1Database, RinD1PreparedStatement } from "@openrin/contracts";
 import { renderMarkdownEdgeFallback } from "@openrin/markdown/edge";
 import { hashPassword } from "./crypto.ts";
 import { DEMO_SITE_CONFIG, type DemoFeedSeed } from "./data.ts";
+import { DEFAULT_ENTRY_NOTICE_CONFIG } from "./seed-ecosystem-data.ts";
 
 const RESET_TABLES_IN_ORDER = [
   "entries_fts",
@@ -237,6 +238,7 @@ export async function buildSettingsAndTagsQueue(
     ["i18n.config", DEMO_SITE_CONFIG.i18n, 1],
     ["modules.states", defaultModulesState(), 1],
     ["cache.epoch", nextEpoch, 1],
+    ["entryNotice.config", DEFAULT_ENTRY_NOTICE_CONFIG, 1],
     ["auth.signing_secret", signingSecret, 0],
     ["demo.seed_fingerprint", seedFingerprint, 0],
   ];

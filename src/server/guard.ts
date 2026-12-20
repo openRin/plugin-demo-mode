@@ -3,7 +3,7 @@ import type { MiddlewareHandler } from "@openrin/contracts";
 const READ_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 
 const BLOCKED_DEMO_WRITE_RE =
-  /(?:^|\/api)\/v1\/(?:setup(?:\/|$)|auth\/profile(?:\/|$)|users(?:\/|$)|tokens(?:\/|$)|admin\/(?:plugins|import|media|ai)(?:\/|$))/;
+  /(?:^|\/api)\/v1\/(?:setup(?:\/|$)|auth\/profile(?:\/|$)|users(?:\/|$)|tokens(?:\/|$)|admin\/(?:plugins|import|media|ai|db-migrator)(?:\/|$))/;
 
 const SETTINGS_PATCH_RE = /(?:^|\/api)\/v1\/admin\/settings\/?$/;
 
