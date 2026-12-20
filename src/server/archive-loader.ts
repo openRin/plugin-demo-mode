@@ -108,6 +108,7 @@ export interface DemoMediaManifestEntry {
   sizeBytes: number;
   width: number;
   height: number;
+  blurhash?: string;
   variants: DemoMediaVariantRecord[];
 }
 
