@@ -563,6 +563,47 @@ describe("@openrin/plugin-demo-mode", () => {
       expect(blockedRes).toBeInstanceOf(Response);
       expect((blockedRes as Response).status).toBe(403);
     }
+
+    // PATCH /api/v1/admin/settings allows sparse adminMenu diff, blocks sensitive keys & sections
+    const runPatch = async (payload: unknown) => {
+      let passed = false;
+      const req = new Request("https://demo.openrin.org/api/v1/admin/settings", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const res = await mw(
+        {
+          req: {
+            method: req.method,
+            url: req.url,
+            raw: req,
+            header: (name: string) => req.headers.get(name) ?? undefined,
+          },
+          json: (data: unknown, status = 200) =>
+            new Response(JSON.stringify(data), { status }),
+        } as never,
+        async () => {
+          passed = true;
+        },
+      );
+      return { passed, res };
+    };
+
+    const allowedMenu = await runPatch({ adminMenu: [{ id: "builtin:entries", kind: "item", visible: true }] });
+    expect(allowedMenu.passed).toBe(true);
+    expect(allowedMenu.res).toBeUndefined();
+
+    const blockedCors = await runPatch({ corsOrigins: ["https://evil.example"] });
+    expect(blockedCors.passed).toBe(false);
+    expect((blockedCors.res as Response).status).toBe(403);
+
+    const blockedSection = await runPatch({ sections: { ai: { apiKey: "sk-test" } } });
+    expect(blockedSection.passed).toBe(false);
+    expect((blockedSection.res as Response).status).toBe(403);
+
+    const allowedSection = await runPatch({ sections: { comments: { moderationMode: "auto" } } });
+    expect(allowedSection.passed).toBe(true);
   });
 
   test("seedComments inserts multi-level threads in BFS order and skips broken/cyclic parentIds", async () => {

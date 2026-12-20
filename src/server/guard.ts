@@ -16,6 +16,15 @@ const SENSITIVE_SETTING_KEYS = [
   "turnstile",
 ] as const;
 
+const SENSITIVE_SECTION_KEYS = [
+  "oauth",
+  "oauth-oidc",
+  "storage",
+  "ai",
+  "webhook",
+  "turnstile",
+] as const;
+
 function resolveLocale(rawHeader: string | undefined): "zh" | "en" {
   const lower = (rawHeader ?? "").toLowerCase();
   return lower.startsWith("zh") ? "zh" : "en";
@@ -67,12 +76,17 @@ export const demoApiMiddleware: MiddlewareHandler = async (c, next) => {
   if (c.req.method === "PATCH" && SETTINGS_PATCH_RE.test(pathname)) {
     try {
       const body = (await c.req.raw.clone().json()) as Record<string, unknown> | null;
-      if (
-        body &&
-        typeof body === "object" &&
-        SENSITIVE_SETTING_KEYS.some((key) => body[key] !== undefined)
-      ) {
-        return forbiddenJson(c, "demo.sensitiveSettingsDisabled");
+      if (body && typeof body === "object") {
+        const hasSensitiveTopLevel = SENSITIVE_SETTING_KEYS.some((key) => body[key] !== undefined);
+        const sections =
+          body.sections && typeof body.sections === "object" && !Array.isArray(body.sections)
+            ? (body.sections as Record<string, unknown>)
+            : null;
+        const hasSensitiveSection =
+          sections !== null && SENSITIVE_SECTION_KEYS.some((key) => sections[key] !== undefined);
+        if (hasSensitiveTopLevel || hasSensitiveSection) {
+          return forbiddenJson(c, "demo.sensitiveSettingsDisabled");
+        }
       }
     } catch {
       // Let route schema validation handle invalid JSON payloads
