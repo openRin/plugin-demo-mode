@@ -778,4 +778,40 @@ CREATE TABLE download_resources (id INTEGER PRIMARY KEY AUTOINCREMENT, slug TEXT
     expect(count("entry_reaction_votes")).toBe(0);
     expect(count("poll_votes")).toBe(0);
   });
+
+  test("seeds friend-circle v2 channels/moderation and showcase_products cleanly", async () => {
+    const sqlite = new Database(":memory:");
+    sqlite.exec(SCHEMA_SQL);
+    sqlite.exec(`
+CREATE TABLE friend_circle_channels (id INTEGER PRIMARY KEY AUTOINCREMENT, slug TEXT NOT NULL UNIQUE, route_path TEXT NOT NULL UNIQUE, title TEXT NOT NULL, layout TEXT NOT NULL DEFAULT 'article', columns INTEGER NOT NULL DEFAULT 1, card_template TEXT NOT NULL DEFAULT '', mount_showcase_slot INTEGER NOT NULL DEFAULT 0, show_in_nav INTEGER NOT NULL DEFAULT 1, enabled INTEGER NOT NULL DEFAULT 1, sort_order INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+CREATE TABLE friend_circle_sources (id INTEGER PRIMARY KEY AUTOINCREMENT, channel_id INTEGER NOT NULL DEFAULT 1, name TEXT NOT NULL, site_url TEXT NOT NULL, feed_url TEXT NOT NULL, avatar_url TEXT NOT NULL DEFAULT '', enabled INTEGER NOT NULL DEFAULT 1, moderation_mode TEXT NOT NULL DEFAULT 'auto', pinned INTEGER NOT NULL DEFAULT 0, last_status TEXT NOT NULL DEFAULT 'pending', last_error TEXT NOT NULL DEFAULT '', last_fetched_at TEXT, item_count INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, UNIQUE (channel_id, feed_url));
+CREATE TABLE friend_circle_items (id INTEGER PRIMARY KEY AUTOINCREMENT, source_id INTEGER NOT NULL, guid TEXT NOT NULL, title TEXT NOT NULL, link TEXT NOT NULL, summary TEXT NOT NULL DEFAULT '', author TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'approved', meta_json TEXT NOT NULL DEFAULT '', published_at TEXT NOT NULL, fetched_at TEXT NOT NULL, UNIQUE (source_id, guid));
+CREATE TABLE showcase_products (id INTEGER PRIMARY KEY AUTOINCREMENT, slug TEXT NOT NULL UNIQUE, name TEXT NOT NULL, tagline TEXT NOT NULL DEFAULT '', icon_url TEXT NOT NULL DEFAULT '', version TEXT NOT NULL DEFAULT '', category TEXT NOT NULL DEFAULT '', tags_json TEXT NOT NULL DEFAULT '[]', platforms_json TEXT NOT NULL DEFAULT '[]', screenshots_json TEXT NOT NULL DEFAULT '[]', features_json TEXT NOT NULL DEFAULT '[]', body_md TEXT NOT NULL DEFAULT '', body_html TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'draft', include_in_feed INTEGER NOT NULL DEFAULT 1, sort_order INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+    `);
+    const db = createMockD1(sqlite);
+
+    await resetDemoDatabase(db, {});
+    const count = (table: string) =>
+      (sqlite.query(`SELECT COUNT(*) AS c FROM ${table}`).get() as { c: number }).c;
+
+    expect(count("friend_circle_channels")).toBe(2);
+    expect(count("friend_circle_sources")).toBe(6);
+    expect(count("friend_circle_items")).toBe(9);
+    expect(count("showcase_products")).toBe(3);
+
+    const routesRow = sqlite
+      .query("SELECT value_json FROM site_settings WHERE key = 'friend_circle.routes'")
+      .get() as { value_json: string } | null;
+    expect(routesRow).not.toBeNull();
+    expect(JSON.parse(routesRow!.value_json)).toEqual({
+      "/circle": "circle",
+      "/radar": "radar",
+    });
+
+    const showcaseHomeRow = sqlite
+      .query("SELECT value_json FROM site_settings WHERE key = 'showcase.home'")
+      .get() as { value_json: string } | null;
+    expect(showcaseHomeRow).not.toBeNull();
+    expect(JSON.parse(showcaseHomeRow!.value_json).mode).toBe("off");
+  });
 });

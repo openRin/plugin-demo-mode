@@ -17,6 +17,11 @@ import {
   DEFAULT_MEDIA_SHELF_CONFIG,
   DEFAULT_REACTIONS_CONFIG,
 } from "./seed-ecosystem-data.ts";
+import {
+  buildFriendCircleV2Data,
+  buildShowcaseRows,
+  DEFAULT_SHOWCASE_HOME_SETTINGS,
+} from "./seed-showcase-data.ts";
 
 function upsertSettingStmt(
   db: RinD1Database,
@@ -131,23 +136,53 @@ export async function seedInstalledEcosystemPlugins(
   }
 
   if (existingTables.has("friend_circle_sources") && existingTables.has("friend_circle_items")) {
-    const { sources, items } = buildFriendCircleRows(nowMs, nowIso);
-    queue.push(
-      delStmt(db, "friend_circle_items"),
-      delStmt(db, "friend_circle_sources"),
-      ...buildMultiRowInsertStatements(db, {
-        prefix:
-          "INSERT INTO friend_circle_sources (id, name, site_url, feed_url, avatar_url, enabled, last_status, last_error, last_fetched_at, item_count, created_at, updated_at)",
-        rowPlaceholder: "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        rows: sources,
-      }),
-      ...buildMultiRowInsertStatements(db, {
-        prefix:
-          "INSERT INTO friend_circle_items (source_id, guid, title, link, summary, author, published_at, fetched_at)",
-        rowPlaceholder: "(?, ?, ?, ?, ?, ?, ?, ?)",
-        rows: items,
-      }),
-    );
+    if (existingTables.has("friend_circle_channels")) {
+      const v2 = buildFriendCircleV2Data(nowMs, nowIso);
+      queue.push(
+        delStmt(db, "friend_circle_items"),
+        delStmt(db, "friend_circle_sources"),
+        delStmt(db, "friend_circle_channels"),
+        upsertSettingStmt(db, "friend_circle.routes", v2.routesSetting, nowIso),
+        upsertSettingStmt(db, "friend_circle.showcase_channels", v2.showcaseSetting, nowIso),
+        ...buildMultiRowInsertStatements(db, {
+          prefix:
+            "INSERT INTO friend_circle_channels (id, slug, route_path, title, layout, columns, card_template, mount_showcase_slot, show_in_nav, enabled, sort_order, created_at, updated_at)",
+          rowPlaceholder: "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+          rows: v2.channels,
+        }),
+        ...buildMultiRowInsertStatements(db, {
+          prefix:
+            "INSERT INTO friend_circle_sources (id, channel_id, name, site_url, feed_url, avatar_url, enabled, moderation_mode, pinned, last_status, last_error, last_fetched_at, item_count, created_at, updated_at)",
+          rowPlaceholder: "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+          rows: v2.sources,
+        }),
+        ...buildMultiRowInsertStatements(db, {
+          prefix:
+            "INSERT INTO friend_circle_items (source_id, guid, title, link, summary, author, status, meta_json, published_at, fetched_at)",
+          rowPlaceholder: "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+          rows: v2.items,
+          defaultRowWeight: 420,
+        }),
+      );
+    } else {
+      const { sources, items } = buildFriendCircleRows(nowMs, nowIso);
+      queue.push(
+        delStmt(db, "friend_circle_items"),
+        delStmt(db, "friend_circle_sources"),
+        ...buildMultiRowInsertStatements(db, {
+          prefix:
+            "INSERT INTO friend_circle_sources (id, name, site_url, feed_url, avatar_url, enabled, last_status, last_error, last_fetched_at, item_count, created_at, updated_at)",
+          rowPlaceholder: "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+          rows: sources,
+        }),
+        ...buildMultiRowInsertStatements(db, {
+          prefix:
+            "INSERT INTO friend_circle_items (source_id, guid, title, link, summary, author, published_at, fetched_at)",
+          rowPlaceholder: "(?, ?, ?, ?, ?, ?, ?, ?)",
+          rows: items,
+        }),
+      );
+    }
   }
 
   if (existingTables.has("media_shelf_items")) {
@@ -254,6 +289,20 @@ export async function seedInstalledEcosystemPlugins(
           "INSERT INTO download_resources (slug, entry_slug, title, version, file_size, license, extract_code, note, mirrors_json, download_count, status, sort_order, created_at, updated_at)",
         rowPlaceholder: "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?)",
         rows: buildDownloadRows(nowMs, nowIso),
+      }),
+    );
+  }
+
+  if (existingTables.has("showcase_products")) {
+    queue.push(
+      delStmt(db, "showcase_products"),
+      upsertSettingStmt(db, "showcase.home", DEFAULT_SHOWCASE_HOME_SETTINGS, nowIso),
+      ...buildMultiRowInsertStatements(db, {
+        prefix:
+          "INSERT INTO showcase_products (slug, name, tagline, icon_url, version, category, tags_json, platforms_json, screenshots_json, features_json, body_md, body_html, status, include_in_feed, sort_order, created_at, updated_at)",
+        rowPlaceholder: "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        rows: buildShowcaseRows(nowMs, nowIso),
+        defaultRowWeight: 900,
       }),
     );
   }
