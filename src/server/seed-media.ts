@@ -72,13 +72,27 @@ export async function writeMediaManifestEntry(
   return row?.value_json ? parseMediaManifestJson(row.value_json) : { [entry.archivePath]: entry };
 }
 
+const BLURHASH_BASE83_RE = /^[0-9A-Za-z#$%*+,\-.:;=?@[\]^_{|}~]+$/;
+
+export function normalizeDemoBlurHash(raw: unknown): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim();
+  if (trimmed.length < 6 || trimmed.length > 128) return undefined;
+  return BLURHASH_BASE83_RE.test(trimmed) ? trimmed : undefined;
+}
+
+export function isMissingBlurhashColumnError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  return /(?:no such column:\s*(?:[a-z_]+\.)?blurhash|no column named blurhash)/i.test(msg);
+}
+
 export function computeSeedFingerprint(
   contentHash: string,
   mediaManifest: Record<string, DemoMediaManifestEntry>,
 ): string {
   const mediaPart = Object.values(mediaManifest)
     .sort((a, b) => a.archivePath.localeCompare(b.archivePath))
-    .map((m) => `${m.archivePath}:${m.sha256}:${m.url}:${m.variants.length}`)
+    .map((m) => `${m.archivePath}:${m.sha256}:${m.url}:${m.variants.length}:${m.blurhash ?? ""}`)
     .join("|");
   let h = 2166136261;
   const input = `${contentHash}#${mediaPart}`;
@@ -95,6 +109,7 @@ export function prepareMediaAssetInserts(
   images: Record<string, SeedImageSpec>,
   authorId: number,
   nowIso: string,
+  includeBlurhash = true,
 ): {
   validMedia: DemoMediaManifestEntry[];
   mediaUrlMap: Map<string, string>;
@@ -109,6 +124,23 @@ export function prepareMediaAssetInserts(
   const stmts = validMedia.map((entry) => {
     const spec = images[entry.archivePath]!;
     mediaUrlMap.set(entry.archivePath, entry.url);
+    if (includeBlurhash) {
+      return db
+        .prepare(
+          "INSERT INTO media_assets (key, url, mime_type, size_bytes, storage_backend, uploader_id, created_at, width, height, blurhash) VALUES (?, ?, ?, ?, 'r2', ?, ?, ?, ?, ?) RETURNING id",
+        )
+        .bind(
+          entry.key,
+          entry.url,
+          entry.mimeType,
+          entry.sizeBytes,
+          authorId,
+          nowIso,
+          entry.width ?? spec.width,
+          entry.height ?? spec.height,
+          normalizeDemoBlurHash(entry.blurhash) ?? "",
+        );
+    }
     return db
       .prepare(
         "INSERT INTO media_assets (key, url, mime_type, size_bytes, storage_backend, uploader_id, created_at, width, height) VALUES (?, ?, ?, ?, 'r2', ?, ?, ?, ?) RETURNING id",

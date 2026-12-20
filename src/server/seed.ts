@@ -16,6 +16,7 @@ import {
   buildMediaVariantQueue,
   computeSeedFingerprint,
   DEMO_PLUGIN_ID,
+  isMissingBlurhashColumnError,
   MEDIA_MANIFEST_KEY,
   parseMediaManifestJson,
   prepareMediaAssetInserts,
@@ -79,12 +80,35 @@ export async function resetDemoDatabase(
   const authorId = await wipeTablesAndSeedAdmin(db, creds.username, passwordHash, nowIso);
 
   // Batch 3: Insert media_assets + entries (posts + pages) in 1 batch
-  const mediaPrep = prepareMediaAssetInserts(db, mediaManifest, seedData.images, authorId, nowIso);
   const allEntries = [...seedData.posts, ...seedData.pages];
+  let mediaPrep = prepareMediaAssetInserts(
+    db,
+    mediaManifest,
+    seedData.images,
+    authorId,
+    nowIso,
+    true,
+  );
   const entryStmts = prepareEntryInserts(db, allEntries, authorId, mediaPrep.mediaUrlMap);
   const batch3Stmts = [...mediaPrep.stmts, ...entryStmts];
-  const batch3Results =
-    batch3Stmts.length > 0 ? await db.batch<{ id: number }>(batch3Stmts) : [];
+  let batch3Results: Array<{ results?: Array<{ id: number }> }> = [];
+  if (batch3Stmts.length > 0) {
+    try {
+      batch3Results = await db.batch<{ id: number }>(batch3Stmts);
+    } catch (err) {
+      if (!isMissingBlurhashColumnError(err)) throw err;
+      mediaPrep = prepareMediaAssetInserts(
+        db,
+        mediaManifest,
+        seedData.images,
+        authorId,
+        nowIso,
+        false,
+      );
+      const fallbackStmts = [...mediaPrep.stmts, ...entryStmts];
+      batch3Results = await db.batch<{ id: number }>(fallbackStmts);
+    }
+  }
 
   const mediaResults = batch3Results.slice(0, mediaPrep.stmts.length);
   const entryResults = batch3Results.slice(mediaPrep.stmts.length);

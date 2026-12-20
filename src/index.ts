@@ -7,6 +7,7 @@ import {
   getDemoSeedArchive,
 } from "./server/data.ts";
 import { allowInternalDemoRequest, demoApiMiddleware } from "./server/guard.ts";
+import { normalizeDemoBlurHash } from "./server/seed-media.ts";
 import {
   readMediaManifest,
   resetDemoDatabase,
@@ -165,6 +166,7 @@ export function createDemoApiRoutes(options: CreateDemoApiRoutesOptions = {}) {
         sizeBytes?: number;
         width?: number | null;
         height?: number | null;
+        blurhash?: string | null;
         variants?: DemoMediaVariantRecord[];
       };
     };
@@ -176,6 +178,9 @@ export function createDemoApiRoutes(options: CreateDemoApiRoutesOptions = {}) {
       );
     }
 
+    const blurhash =
+      normalizeDemoBlurHash(item.blurhash) ?? normalizeDemoBlurHash(formData.get("blurhash"));
+
     const entry: DemoMediaManifestEntry = {
       archivePath,
       sha256: spec.sha256,
@@ -186,6 +191,7 @@ export function createDemoApiRoutes(options: CreateDemoApiRoutesOptions = {}) {
       sizeBytes: item.sizeBytes ?? spec.sizeBytes,
       width: item.width ?? spec.width,
       height: item.height ?? spec.height,
+      ...(blurhash ? { blurhash } : {}),
       variants: Array.isArray(item.variants) ? item.variants : [],
     };
     await writeMediaManifestEntry(db, entry);

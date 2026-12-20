@@ -4,10 +4,15 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { RinD1Database, RinD1PreparedStatement } from "@openrin/contracts";
 import { RENDER_VERSION } from "@openrin/markdown/edge";
-import { type DemoMediaManifestEntry, getDemoSeedArchive } from "../server/data.ts";
+import {
+  type DemoMediaManifestEntry,
+  getDemoSeedArchive,
+  loadDemoSeedData,
+} from "../server/data.ts";
 import { demoApiMiddleware } from "../server/guard.ts";
 import plugin, { createDemoApiRoutes } from "../index.ts";
 import {
+  computeSeedFingerprint,
   resetDemoDatabase,
   seedDemoIfUninitialized,
   writeMediaManifestEntry,
@@ -854,5 +859,40 @@ CREATE TABLE showcase_products (id INTEGER PRIMARY KEY AUTOINCREMENT, slug TEXT 
       .get() as { value_json: string } | null;
     expect(showcaseHomeRow).not.toBeNull();
     expect(JSON.parse(showcaseHomeRow!.value_json).mode).toBe("off");
+  });
+
+  test("persists blurhash into media_assets when column exists and changes seed fingerprint", async () => {
+    const sqlite = new Database(":memory:");
+    sqlite.exec(SCHEMA_SQL);
+    sqlite.exec("ALTER TABLE media_assets ADD COLUMN blurhash TEXT DEFAULT '' NOT NULL;");
+    const db = createMockD1(sqlite);
+
+    const seedData = await loadDemoSeedData();
+    const [archivePath, spec] = Object.entries(seedData.images)[0]!;
+    const hash = "LEHV6nWB2yk8pyo0adR*.7kCMdnj";
+    const entryBase = {
+      archivePath,
+      sha256: spec.sha256,
+      assetId: "1",
+      key: `uploads/${archivePath}`,
+      url: `/blob/uploads/${archivePath}`,
+      mimeType: spec.mimeType,
+      sizeBytes: spec.sizeBytes,
+      width: spec.width,
+      height: spec.height,
+      variants: [],
+    };
+    const fpWithout = computeSeedFingerprint(seedData.contentHash, { [archivePath]: entryBase });
+    const fpWith = computeSeedFingerprint(seedData.contentHash, {
+      [archivePath]: { ...entryBase, blurhash: hash },
+    });
+    expect(fpWith).not.toBe(fpWithout);
+
+    await writeMediaManifestEntry(db, { ...entryBase, blurhash: hash });
+    await resetDemoDatabase(db, {});
+    const row = sqlite
+      .query("SELECT url, blurhash FROM media_assets WHERE url = ?")
+      .get(entryBase.url) as { url: string; blurhash: string } | null;
+    expect(row?.blurhash).toBe(hash);
   });
 });
