@@ -1,11 +1,13 @@
 import type { MiddlewareHandler } from "@openrin/contracts";
 
 const READ_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
+const SETTINGS_WRITE_METHODS = new Set(["PATCH", "PUT", "POST"]);
+const MAX_SETTINGS_BODY_BYTES = 1024 * 1024; // 1 MiB
 
 const BLOCKED_DEMO_WRITE_RE =
-  /(?:^|\/api)\/v1\/(?:setup(?:\/|$)|auth\/profile(?:\/|$)|users(?:\/|$)|tokens(?:\/|$)|admin\/(?:plugins|import|media|ai|db-migrator)(?:\/|$))/;
+  /^(?:\/api)?\/v1\/(?:setup(?:\/|$)|auth\/profile(?:\/|$)|users(?:\/|$)|tokens(?:\/|$)|admin\/(?:plugins|import|media|ai|db-migrator|notifications|oauth-oidc|users)(?:\/|$))/;
 
-const SETTINGS_PATCH_RE = /(?:^|\/api)\/v1\/admin\/settings\/?$/;
+const SETTINGS_WRITE_RE = /^(?:\/api)?\/v1\/admin\/settings$/;
 
 const SENSITIVE_SETTING_KEYS = [
   "corsOrigins",
@@ -18,6 +20,7 @@ const SENSITIVE_SETTING_KEYS = [
 
 const SENSITIVE_SECTION_KEYS = [
   "oauth",
+  "oauthOidc",
   "oauth-oidc",
   "storage",
   "ai",
@@ -28,6 +31,53 @@ const SENSITIVE_SECTION_KEYS = [
 function resolveLocale(rawHeader: string | undefined): "zh" | "en" {
   const lower = (rawHeader ?? "").toLowerCase();
   return lower.startsWith("zh") ? "zh" : "en";
+}
+
+function normalizePathname(rawPathname: string): string | null {
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(rawPathname);
+  } catch {
+    return null;
+  }
+
+  const segments: string[] = [];
+  for (const part of decoded.split("/")) {
+    if (!part || part === ".") continue;
+    if (part === "..") {
+      segments.pop();
+      continue;
+    }
+    segments.push(part);
+  }
+  return `/${segments.join("/")}`;
+}
+
+function badRequestJson(c: Parameters<MiddlewareHandler>[0]): Response {
+  const lang = resolveLocale(c.req.header("X-Rin-Locale") ?? c.req.header("Accept-Language"));
+  return c.json(
+    {
+      error: {
+        code: "VALIDATION_ERROR",
+        message: lang === "zh" ? "请求路径无效" : "Invalid request path",
+      },
+    },
+    400,
+  );
+}
+
+function payloadTooLargeJson(c: Parameters<MiddlewareHandler>[0]): Response {
+  const lang = resolveLocale(c.req.header("X-Rin-Locale") ?? c.req.header("Accept-Language"));
+  return c.json(
+    {
+      error: {
+        code: "PAYLOAD_TOO_LARGE",
+        message:
+          lang === "zh" ? "请求体超过最大允许大小" : "Request payload exceeds maximum allowed size",
+      },
+    },
+    413,
+  );
 }
 
 function forbiddenJson(
@@ -56,6 +106,85 @@ function forbiddenJson(
   );
 }
 
+async function readCappedJsonBody(
+  req: Request,
+  maxBytes: number,
+): Promise<{ ok: true; value: unknown } | { ok: false; reason: "too_large" | "invalid_json" }> {
+  const rawContentLength = req.headers.get("Content-Length");
+  if (rawContentLength !== null) {
+    const parsed = Number(rawContentLength.trim());
+    if (Number.isFinite(parsed) && parsed > maxBytes) {
+      return { ok: false, reason: "too_large" };
+    }
+  }
+
+  const cloned = req.clone();
+  const bodyStream = cloned.body;
+  if (!bodyStream) {
+    return { ok: false, reason: "invalid_json" };
+  }
+
+  const reader = bodyStream.getReader();
+  const chunks: Uint8Array[] = [];
+  let totalBytes = 0;
+
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value) {
+        totalBytes += value.byteLength;
+        if (totalBytes > maxBytes) {
+          await reader.cancel().catch(() => {});
+          return { ok: false, reason: "too_large" };
+        }
+        chunks.push(value);
+      }
+    }
+  } finally {
+    reader.releaseLock();
+  }
+
+  const combined = new Uint8Array(totalBytes);
+  let offset = 0;
+  for (const chunk of chunks) {
+    combined.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+
+  try {
+    return { ok: true, value: JSON.parse(new TextDecoder().decode(combined)) };
+  } catch {
+    return { ok: false, reason: "invalid_json" };
+  }
+}
+
+function hasSensitiveSettingsPayload(body: unknown): boolean {
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    return false;
+  }
+
+  const record = body as Record<string, unknown>;
+  const hasSensitiveTopLevel = SENSITIVE_SETTING_KEYS.some(
+    (key) => Object.hasOwn(record, key) && record[key] !== undefined,
+  );
+  if (hasSensitiveTopLevel) {
+    return true;
+  }
+
+  const sections =
+    record.sections && typeof record.sections === "object" && !Array.isArray(record.sections)
+      ? (record.sections as Record<string, unknown>)
+      : null;
+  if (!sections) {
+    return false;
+  }
+
+  return SENSITIVE_SECTION_KEYS.some(
+    (key) => Object.hasOwn(sections, key) && sections[key] !== undefined,
+  );
+}
+
 export const allowedInternalDemoRequests = new WeakSet<Request>();
 
 export function allowInternalDemoRequest(req: Request): void {
@@ -63,33 +192,41 @@ export function allowInternalDemoRequest(req: Request): void {
 }
 
 export const demoApiMiddleware: MiddlewareHandler = async (c, next) => {
-  if (allowedInternalDemoRequests.has(c.req.raw) || READ_METHODS.has(c.req.method)) {
+  const method = c.req.method.toUpperCase();
+  if (allowedInternalDemoRequests.has(c.req.raw) || READ_METHODS.has(method)) {
     await next();
     return;
   }
 
-  const { pathname } = new URL(c.req.url);
+  let rawPathname: string;
+  try {
+    rawPathname = new URL(c.req.url, "http://localhost").pathname;
+  } catch {
+    return badRequestJson(c);
+  }
+
+  const pathname = normalizePathname(rawPathname);
+  if (pathname === null) {
+    return badRequestJson(c);
+  }
+
   if (BLOCKED_DEMO_WRITE_RE.test(pathname)) {
     return forbiddenJson(c, "demo.actionDisabled");
   }
 
-  if (c.req.method === "PATCH" && SETTINGS_PATCH_RE.test(pathname)) {
-    try {
-      const body = (await c.req.raw.clone().json()) as Record<string, unknown> | null;
-      if (body && typeof body === "object") {
-        const hasSensitiveTopLevel = SENSITIVE_SETTING_KEYS.some((key) => body[key] !== undefined);
-        const sections =
-          body.sections && typeof body.sections === "object" && !Array.isArray(body.sections)
-            ? (body.sections as Record<string, unknown>)
-            : null;
-        const hasSensitiveSection =
-          sections !== null && SENSITIVE_SECTION_KEYS.some((key) => sections[key] !== undefined);
-        if (hasSensitiveTopLevel || hasSensitiveSection) {
-          return forbiddenJson(c, "demo.sensitiveSettingsDisabled");
-        }
+  if (SETTINGS_WRITE_METHODS.has(method) && SETTINGS_WRITE_RE.test(pathname)) {
+    const bodyResult = await readCappedJsonBody(c.req.raw, MAX_SETTINGS_BODY_BYTES);
+    if (!bodyResult.ok) {
+      if (bodyResult.reason === "too_large") {
+        return payloadTooLargeJson(c);
       }
-    } catch {
       // Let route schema validation handle invalid JSON payloads
+      await next();
+      return;
+    }
+
+    if (hasSensitiveSettingsPayload(bodyResult.value)) {
+      return forbiddenJson(c, "demo.sensitiveSettingsDisabled");
     }
   }
 
