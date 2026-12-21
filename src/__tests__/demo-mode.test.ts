@@ -870,6 +870,26 @@ describe("@openrin/plugin-demo-mode", () => {
       expect(allowedRead.passed, `GET ${blockedPluginUrl}`).toBe(true);
     }
 
+    // 6b. Manifest declares middleware capability so cold isolates always mount demoApiMiddleware
+    const manifest = JSON.parse(
+      readFileSync(join(import.meta.dir, "../../rin.plugin.json"), "utf8"),
+    ) as { serverCapabilities?: { services?: string[] } };
+    expect(manifest.serverCapabilities?.services).toContain("middleware");
+
+    // 6c. All mutating HTTP methods are blocked on polls/downloads item routes while GET stays allowed
+    for (const itemUrl of [
+      "https://demo.openrin.org/api/v1/admin/polls/1",
+      "https://demo.openrin.org/api/v1/admin/downloads/1",
+    ]) {
+      for (const method of ["POST", "PUT", "PATCH", "DELETE"]) {
+        const blocked = await runGuard(itemUrl, method);
+        expect(blocked.passed, `${method} ${itemUrl}`).toBe(false);
+        expect((blocked.res as Response).status, `${method} ${itemUrl}`).toBe(403);
+      }
+      const allowedGet = await runGuard(itemUrl, "GET");
+      expect(allowedGet.passed, `GET ${itemUrl}`).toBe(true);
+    }
+
     // Legitimate non-blocked sibling prefix (media-library vs media) and demo rollback remain allowed
     const allowedMediaLibrary = await runGuard(
       "https://demo.openrin.org/api/v1/admin/media-library",

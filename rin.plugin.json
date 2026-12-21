@@ -26,6 +26,6 @@
   "defaultEnabled": true,
   "serverCapabilities": {
     "routes": ["/v1/plugins/demo-mode"],
-    "services": ["router", "cron"]
+    "services": ["router", "cron", "middleware"]
   }
 }
