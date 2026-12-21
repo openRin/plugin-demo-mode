@@ -31,7 +31,7 @@ export const MAX_D1_BINDS_PER_STATEMENT = 100;
 const DEFAULT_DEMO_MODULES: Record<string, boolean> = {
   "admin-console": true,
   auth: true,
-  "oauth-github": true,
+  "oauth-oidc": true,
   turnstile: true,
   "renderer-jsx": true,
   themes: true,
@@ -52,6 +52,7 @@ const DEFAULT_DEMO_MODULES: Record<string, boolean> = {
   "demo-mode": true,
 };
 
+const MAX_PASSWORD_HASH_CACHE = 8;
 const passwordHashCache = new Map<string, string>();
 let cachedFooterHtml: string | null = null;
 
@@ -83,8 +84,16 @@ export async function getCachedPasswordHash(
     return prebuiltHash;
   }
   const cached = passwordHashCache.get(password);
-  if (cached) return cached;
+  if (cached) {
+    passwordHashCache.delete(password);
+    passwordHashCache.set(password, cached);
+    return cached;
+  }
   const computed = await hashPassword(password);
+  if (passwordHashCache.size >= MAX_PASSWORD_HASH_CACHE) {
+    const oldest = passwordHashCache.keys().next().value;
+    if (oldest !== undefined) passwordHashCache.delete(oldest);
+  }
   passwordHashCache.set(password, computed);
   return computed;
 }
@@ -92,7 +101,8 @@ export async function getCachedPasswordHash(
 async function getFooterHtml(prebuiltFooterHtml?: string): Promise<string> {
   if (prebuiltFooterHtml) return prebuiltFooterHtml;
   if (cachedFooterHtml === null) {
-    cachedFooterHtml = (await renderMarkdownEdgeFallback(DEMO_SITE_CONFIG.siteFooterMd)).renderedHtml;
+    cachedFooterHtml = (await renderMarkdownEdgeFallback(DEMO_SITE_CONFIG.siteFooterMd))
+      .renderedHtml;
   }
   return cachedFooterHtml;
 }
@@ -149,7 +159,8 @@ export async function executeBatchedStatementsWithResults<T = Record<string, unk
   for (const item of items) {
     if (
       chunk.length > 0 &&
-      (chunk.length >= MAX_BATCH_STATEMENTS || chunkChars + item.weightChars > MAX_BATCH_PAYLOAD_CHARS)
+      (chunk.length >= MAX_BATCH_STATEMENTS ||
+        chunkChars + item.weightChars > MAX_BATCH_PAYLOAD_CHARS)
     ) {
       allResults.push(...((await db.batch<T>(chunk)) as Array<{ results?: T[] }>));
       chunk = [];
@@ -183,15 +194,7 @@ export async function wipeTablesAndSeedAdmin(
       .prepare(
         "INSERT INTO users (username, display_name, email, avatar_url, password_hash, role, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'admin', 'active', ?, ?) RETURNING id",
       )
-      .bind(
-        username,
-        "Rin Demo",
-        null,
-        DEMO_SITE_CONFIG.siteAvatar,
-        passwordHash,
-        nowIso,
-        nowIso,
-      ),
+      .bind(username, "Rin Demo", null, DEMO_SITE_CONFIG.siteAvatar, passwordHash, nowIso, nowIso),
   ]);
 
   const authorId = resetAndUserBatch[RESET_TABLES_IN_ORDER.length]?.results?.[0]?.id;
@@ -218,8 +221,7 @@ export async function buildSettingsAndTagsQueue(
   const { env, nextEpoch, signingSecret, seedFingerprint, prebuiltFooterHtml, allEntries, nowIso } =
     options;
 
-  const rawThemeOverride =
-    typeof env.RIN_DEMO_THEME === "string" ? env.RIN_DEMO_THEME.trim() : "";
+  const rawThemeOverride = typeof env.RIN_DEMO_THEME === "string" ? env.RIN_DEMO_THEME.trim() : "";
   const activeThemeId = rawThemeOverride || DEMO_SITE_CONFIG.activeThemeId;
   const activeThemeSettings =
     activeThemeId === DEMO_SITE_CONFIG.activeThemeId ? DEMO_SITE_CONFIG.themeSettings : {};

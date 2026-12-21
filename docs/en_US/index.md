@@ -12,11 +12,11 @@
 >   - `/v1/auth/profile/*`
 >   - `/v1/users/*`
 >   - `/v1/tokens/*`
->   - `/v1/admin/plugins/*`
->   - `/v1/admin/import/*`
->   - `/v1/admin/media/*`
->   - `/v1/admin/ai/*`
-> - **Restricted settings keys** (`PATCH /v1/admin/settings`, `403 FORBIDDEN`): Blocks `corsOrigins`, `oauth`, `storage`, `ai`, `webhook`, and `turnstile`. General site metadata, themes, posts, moments, tags, comments, and friends remain open for visitors.
+>   - `/v1/admin/plugins/*`, `/v1/admin/modules/*`
+>   - `/v1/admin/import/*`, `/v1/admin/media/*`, `/v1/admin/ai/*`
+>   - `/v1/admin/db-migrator/*`, `/v1/admin/notifications/*`, `/v1/admin/oauth-oidc/*`, `/v1/admin/users/*`
+>   - External plugin admin writes (read-only views preserved): `/v1/admin/mailbox/*`, `/v1/admin/shortlinks/*`, `/v1/admin/friend-circle/*`, `/v1/admin/media-shelf/*`, `/v1/admin/downloads/*`, `/v1/admin/showcase/*`, `/v1/admin/guestbook/*`, `/v1/admin/now/*`, `/v1/admin/polls/*`, `/v1/admin/reactions/*`, `/v1/admin/entry-notice/*`
+> - **Restricted settings keys** (`PATCH /v1/admin/settings`, `403 FORBIDDEN`): Blocks `corsOrigins`, `oauth`, `oauthOidc`, `storage`, `ai`, `webhook`, and `turnstile`. General site metadata, themes, posts, moments, tags, comments, and friends remain open for visitors.
 
 ## Preview
 

@@ -4,13 +4,13 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { RinD1Database, RinD1PreparedStatement } from "@openrin/contracts";
 import { RENDER_VERSION } from "@openrin/markdown/edge";
+import plugin, { createDemoApiRoutes } from "../index.ts";
 import {
   type DemoMediaManifestEntry,
   getDemoSeedArchive,
   loadDemoSeedData,
 } from "../server/data.ts";
 import { demoApiMiddleware } from "../server/guard.ts";
-import plugin, { createDemoApiRoutes } from "../index.ts";
 import {
   computeSeedFingerprint,
   resetDemoDatabase,
@@ -229,7 +229,7 @@ describe("@openrin/plugin-demo-mode", () => {
     const db = createMockD1(sqlite);
 
     let nextAssetId = 1;
-    const routes = createDemoApiRoutes({
+    const rawRoutes = createDemoApiRoutes({
       getInternalFetch: () => async (req) => {
         const mwRes = await demoApiMiddleware(
           {
@@ -239,8 +239,7 @@ describe("@openrin/plugin-demo-mode", () => {
               raw: req,
               header: (name: string) => req.headers.get(name) ?? undefined,
             },
-            json: (data: unknown, status = 200) =>
-              new Response(JSON.stringify(data), { status }),
+            json: (data: unknown, status = 200) => new Response(JSON.stringify(data), { status }),
           } as never,
           async () => {},
         );
@@ -277,13 +276,27 @@ describe("@openrin/plugin-demo-mode", () => {
         );
       },
     });
+    const { Router } = await import("@openrin/contracts");
+    const routes = new Router();
+    routes.use("*", async (c, next) => {
+      const role = c.req.header("x-test-role");
+      if (role) {
+        (c as unknown as { set: (k: string, v: unknown) => void }).set("user", { id: 1, role });
+      }
+      await next();
+    });
+    routes.route("/", rawRoutes);
 
     const firstRes = await routes.request("/seed", { method: "POST" }, { DB: db });
     expect(firstRes.status).toBe(201);
+    expect(firstRes.headers.get("X-Rin-Cache-Scope")).toBe("full");
+    expect(firstRes.headers.get("X-Rin-Cache-Defer-Sync")).toBe("1");
     expect(await firstRes.json()).toEqual({ seeded: true, cacheEpoch: 1 });
 
     const secondRes = await routes.request("/seed", { method: "POST" }, { DB: db });
     expect(secondRes.status).toBe(200);
+    expect(secondRes.headers.get("X-Rin-Cache-Scope")).toBe("none");
+    expect(secondRes.headers.get("X-Rin-Skip-D1-Bookmark")).toBe("1");
     expect(await secondRes.json()).toEqual({ seeded: false });
 
     const postCount = sqlite
@@ -311,7 +324,9 @@ describe("@openrin/plugin-demo-mode", () => {
     expect(staleRenderCount.c).toBe(0);
 
     const katexCount = sqlite
-      .query("SELECT COUNT(*) AS c FROM entry_translations WHERE rendered_html LIKE '%class=\"katex\"%'")
+      .query(
+        "SELECT COUNT(*) AS c FROM entry_translations WHERE rendered_html LIKE '%class=\"katex\"%'",
+      )
       .get() as { c: number };
     expect(katexCount.c).toBeGreaterThanOrEqual(4);
 
@@ -323,7 +338,9 @@ describe("@openrin/plugin-demo-mode", () => {
     expect(longPosts.c).toBeGreaterThanOrEqual(4);
 
     const yearSpan = sqlite
-      .query("SELECT COUNT(DISTINCT substr(published_at, 1, 4)) AS c FROM entries WHERE type = 'post'")
+      .query(
+        "SELECT COUNT(DISTINCT substr(published_at, 1, 4)) AS c FROM entries WHERE type = 'post'",
+      )
       .get() as { c: number };
     expect(yearSpan.c).toBeGreaterThanOrEqual(2);
 
@@ -357,26 +374,88 @@ describe("@openrin/plugin-demo-mode", () => {
     expect(depthStats.nested).toBe(8);
     expect(depthStats.depth3Plus).toBe(3);
 
+    // Reject unauthenticated and non-admin callers BEFORE reading the body stream
+    let unauthRead = false;
+    const unauthStream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        unauthRead = true;
+        controller.enqueue(new Uint8Array([1, 2, 3]));
+        controller.close();
+      },
+      pull() {
+        unauthRead = true;
+      },
+    });
+    const unauthMediaReq = new Request("http://localhost/media", {
+      method: "POST",
+      headers: { "Content-Type": "multipart/form-data; boundary=abc" },
+      body: unauthStream,
+      duplex: "half",
+    } as RequestInit);
+    const unauthMediaRes = await routes.request(unauthMediaReq, undefined, { DB: db });
+    expect(unauthMediaRes.status).toBe(401);
+    expect(unauthMediaRes.headers.get("X-Rin-Cache-Scope")).toBe("none");
+    expect(unauthMediaRes.headers.get("X-Rin-Skip-D1-Bookmark")).toBe("1");
+    expect(unauthMediaReq.bodyUsed).toBe(false);
+    void unauthRead;
+
+    const memberMediaReq = new Request("http://localhost/media", {
+      method: "POST",
+      headers: {
+        "x-test-role": "member",
+        "Content-Type": "multipart/form-data; boundary=abc",
+      },
+      body: new Uint8Array([1, 2, 3]),
+    });
+    const memberMediaRes = await routes.request(memberMediaReq, undefined, { DB: db });
+    expect(memberMediaRes.status).toBe(403);
+    expect(memberMediaRes.headers.get("X-Rin-Cache-Scope")).toBe("none");
+    expect(memberMediaReq.bodyUsed).toBe(false);
+
+    // Reject oversized Content-Length before buffering
+    const oversizedMediaRes = await routes.request(
+      "/media",
+      {
+        method: "POST",
+        headers: {
+          "x-test-role": "admin",
+          "Content-Type": "multipart/form-data; boundary=abc",
+          "Content-Length": String(26 * 1024 * 1024),
+        },
+        body: new Uint8Array([1, 2, 3]),
+      },
+      { DB: db },
+    );
+    expect(oversizedMediaRes.status).toBe(413);
+    expect(oversizedMediaRes.headers.get("X-Rin-Cache-Scope")).toBe("none");
+
     // Reject unknown archivePath and bad sha256
     const badPathForm = new FormData();
     badPathForm.append("archivePath", "posts/nonexistent/cover.jpg");
-    badPathForm.append("file", new File([new Uint8Array([1, 2, 3])], "cover.jpg", { type: "image/jpeg" }));
+    badPathForm.append(
+      "file",
+      new File([new Uint8Array([1, 2, 3])], "cover.jpg", { type: "image/jpeg" }),
+    );
     const badPathRes = await routes.request(
       "/media",
-      { method: "POST", body: badPathForm },
+      { method: "POST", headers: { "x-test-role": "admin" }, body: badPathForm },
       { DB: db },
     );
     expect(badPathRes.status).toBe(400);
+    expect(badPathRes.headers.get("X-Rin-Cache-Scope")).toBe("none");
 
     const contentRoot = join(import.meta.dir, "../../content");
     const archive = getDemoSeedArchive();
     const firstImgPath = Object.keys(archive.images)[0]!;
     const badHashForm = new FormData();
     badHashForm.append("archivePath", firstImgPath);
-    badHashForm.append("file", new File([new Uint8Array([9, 9, 9])], "cover.jpg", { type: "image/jpeg" }));
+    badHashForm.append(
+      "file",
+      new File([new Uint8Array([9, 9, 9])], "cover.jpg", { type: "image/jpeg" }),
+    );
     const badHashRes = await routes.request(
       "/media",
-      { method: "POST", body: badHashForm },
+      { method: "POST", headers: { "x-test-role": "admin" }, body: badHashForm },
       { DB: db },
     );
     expect(badHashRes.status).toBe(400);
@@ -386,9 +465,18 @@ describe("@openrin/plugin-demo-mode", () => {
       const bytes = readFileSync(join(contentRoot, archivePath));
       const form = new FormData();
       form.append("archivePath", archivePath);
-      form.append("file", new File([bytes], archivePath.split("/").pop()!, { type: spec.mimeType }));
-      const res = await routes.request("/media", { method: "POST", body: form }, { DB: db });
+      form.append(
+        "file",
+        new File([bytes], archivePath.split("/").pop()!, { type: spec.mimeType }),
+      );
+      const res = await routes.request(
+        "/media",
+        { method: "POST", headers: { "x-test-role": "admin" }, body: form },
+        { DB: db },
+      );
       expect(res.status).toBe(201);
+      expect(res.headers.get("X-Rin-Cache-Scope")).toBe("none");
+      expect(res.headers.get("X-Rin-Skip-D1-Bookmark")).toBe("1");
     }
 
     // Re-seeding detects updated media_manifest fingerprint and rewrites all /blob/ URLs
@@ -397,14 +485,14 @@ describe("@openrin/plugin-demo-mode", () => {
     expect(await afterMediaSeed.json()).toEqual({ seeded: true, cacheEpoch: 2 });
 
     const coverStats = sqlite
-      .query(
-        "SELECT COUNT(*) AS c FROM entries WHERE type = 'post' AND cover_image LIKE '/blob/%'",
-      )
+      .query("SELECT COUNT(*) AS c FROM entries WHERE type = 'post' AND cover_image LIKE '/blob/%'")
       .get() as { c: number };
     expect(coverStats.c).toBe(18);
 
     const inlineImgStats = sqlite
-      .query("SELECT COUNT(*) AS c FROM entry_translations WHERE rendered_html LIKE '%<img %src=\"/blob/%'")
+      .query(
+        "SELECT COUNT(*) AS c FROM entry_translations WHERE rendered_html LIKE '%<img %src=\"/blob/%'",
+      )
       .get() as { c: number };
     expect(inlineImgStats.c).toBeGreaterThanOrEqual(16);
 
@@ -413,9 +501,13 @@ describe("@openrin/plugin-demo-mode", () => {
       .get() as { c: number };
     expect(momentMediaStats.c).toBe(4);
 
-    const assetCount = sqlite.query("SELECT COUNT(*) AS c FROM media_assets").get() as { c: number };
+    const assetCount = sqlite.query("SELECT COUNT(*) AS c FROM media_assets").get() as {
+      c: number;
+    };
     expect(assetCount.c).toBe(31);
-    const variantCount = sqlite.query("SELECT COUNT(*) AS c FROM media_variants").get() as { c: number };
+    const variantCount = sqlite.query("SELECT COUNT(*) AS c FROM media_variants").get() as {
+      c: number;
+    };
     expect(variantCount.c).toBe(31);
 
     const activeThemeRow = sqlite
@@ -471,7 +563,9 @@ describe("@openrin/plugin-demo-mode", () => {
     expect(orphanEntryTags.c).toBe(0);
 
     // plugin_kv survives reset and restores all 31 media_assets & /blob/ covers
-    const restoredAssets = sqlite.query("SELECT COUNT(*) AS c FROM media_assets").get() as { c: number };
+    const restoredAssets = sqlite.query("SELECT COUNT(*) AS c FROM media_assets").get() as {
+      c: number;
+    };
     expect(restoredAssets.c).toBe(31);
 
     const directSeed = await seedDemoIfUninitialized(db, {});
@@ -499,6 +593,8 @@ describe("@openrin/plugin-demo-mode", () => {
     // 1. Unauthenticated -> 401
     const unauthRes = await app.request("/rollback", { method: "POST" }, { DB: db });
     expect(unauthRes.status).toBe(401);
+    expect(unauthRes.headers.get("X-Rin-Cache-Scope")).toBe("none");
+    expect(unauthRes.headers.get("X-Rin-Skip-D1-Bookmark")).toBe("1");
 
     // 2. Non-admin -> 403
     const memberRes = await app.request(
@@ -507,6 +603,7 @@ describe("@openrin/plugin-demo-mode", () => {
       { DB: db },
     );
     expect(memberRes.status).toBe(403);
+    expect(memberRes.headers.get("X-Rin-Cache-Scope")).toBe("none");
 
     // 3. Seed first, mutate entries & site_settings, then rollback as admin -> 200
     const seedRes = await app.request("/seed", { method: "POST" }, { DB: db });
@@ -521,6 +618,7 @@ describe("@openrin/plugin-demo-mode", () => {
       { DB: db },
     );
     expect(rollbackRes.status).toBe(200);
+    expect(rollbackRes.headers.get("X-Rin-Cache-Scope")).toBe("full");
     expect(await rollbackRes.json()).toEqual({ rolledBack: true, cacheEpoch: 2 });
 
     const restoredWelcome = sqlite
@@ -538,12 +636,19 @@ describe("@openrin/plugin-demo-mode", () => {
     const routes = createDemoApiRoutes();
     const infoRes = await routes.request("/info", undefined, { RIN_DEMO_USERNAME: "sandbox" });
     expect(infoRes.status).toBe(200);
+    expect(infoRes.headers.get("X-Rin-Cache-Scope")).toBe("none");
+    expect(infoRes.headers.get("Cache-Control")).toBe("no-store");
     expect(await infoRes.json()).toEqual({
       enabled: true,
       username: "sandbox",
       password: "demo1234",
       resetInterval: "hourly",
     });
+
+    const manifestRes = await routes.request("/media-manifest", undefined, {});
+    expect(manifestRes.status).toBe(200);
+    expect(manifestRes.headers.get("X-Rin-Cache-Scope")).toBe("none");
+    expect(manifestRes.headers.get("Cache-Control")).toBe("no-store");
 
     const mw = demoApiMiddleware;
     for (const url of [
@@ -560,8 +665,7 @@ describe("@openrin/plugin-demo-mode", () => {
             raw: blockedReq,
             header: () => "en",
           },
-          json: (data: unknown, status = 200) =>
-            new Response(JSON.stringify(data), { status }),
+          json: (data: unknown, status = 200) => new Response(JSON.stringify(data), { status }),
         } as never,
         async () => {},
       );
@@ -577,6 +681,7 @@ describe("@openrin/plugin-demo-mode", () => {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
       });
+      const headers = new Headers();
       const res = await mw(
         {
           req: {
@@ -585,8 +690,9 @@ describe("@openrin/plugin-demo-mode", () => {
             raw: req,
             header: (name: string) => req.headers.get(name) ?? undefined,
           },
+          header: (name: string, value: string) => headers.set(name, value),
           json: (data: unknown, status = 200) =>
-            new Response(JSON.stringify(data), { status }),
+            new Response(JSON.stringify(data), { status, headers }),
         } as never,
         async () => {
           passed = true;
@@ -595,7 +701,9 @@ describe("@openrin/plugin-demo-mode", () => {
       return { passed, res };
     };
 
-    const allowedMenu = await runPatch({ adminMenu: [{ id: "builtin:entries", kind: "item", visible: true }] });
+    const allowedMenu = await runPatch({
+      adminMenu: [{ id: "builtin:entries", kind: "item", visible: true }],
+    });
     expect(allowedMenu.passed).toBe(true);
     expect(allowedMenu.res).toBeUndefined();
 
@@ -622,6 +730,7 @@ describe("@openrin/plugin-demo-mode", () => {
         headers: init?.headers ?? (init?.body ? { "Content-Type": "application/json" } : undefined),
         body: init?.body,
       });
+      const headers = new Headers();
       const res = await mw(
         {
           req: {
@@ -630,8 +739,9 @@ describe("@openrin/plugin-demo-mode", () => {
             raw: req,
             header: (name: string) => req.headers.get(name) ?? undefined,
           },
+          header: (name: string, value: string) => headers.set(name, value),
           json: (data: unknown, status = 200) =>
-            new Response(JSON.stringify(data), { status }),
+            new Response(JSON.stringify(data), { status, headers }),
         } as never,
         async () => {
           passed = true;
@@ -669,7 +779,9 @@ describe("@openrin/plugin-demo-mode", () => {
       }
 
       const allowedDiff = await runGuard(settingsUrl, "PATCH", {
-        body: JSON.stringify({ adminMenu: [{ id: "builtin:entries", kind: "item", visible: true }] }),
+        body: JSON.stringify({
+          adminMenu: [{ id: "builtin:entries", kind: "item", visible: true }],
+        }),
       });
       expect(allowedDiff.passed).toBe(true);
       expect(allowedDiff.res).toBeUndefined();
@@ -706,26 +818,69 @@ describe("@openrin/plugin-demo-mode", () => {
     expect((malformedPath.res as Response).status).toBe(400);
 
     // 5. Rejects oversized settings body (> 1 MiB) before full JSON buffering
-    const oversizedHeader = await runGuard("https://demo.openrin.org/api/v1/admin/settings", "PATCH", {
-      body: JSON.stringify({ siteName: "ok" }),
-      headers: {
-        "Content-Type": "application/json",
-        "Content-Length": String(2 * 1024 * 1024),
+    const oversizedHeader = await runGuard(
+      "https://demo.openrin.org/api/v1/admin/settings",
+      "PATCH",
+      {
+        body: JSON.stringify({ siteName: "ok" }),
+        headers: {
+          "Content-Type": "application/json",
+          "Content-Length": String(2 * 1024 * 1024),
+        },
       },
-    });
+    );
     expect(oversizedHeader.passed).toBe(false);
     expect((oversizedHeader.res as Response).status).toBe(413);
 
     const hugePayload = JSON.stringify({ siteName: "x".repeat(1024 * 1024 + 64) });
-    const oversizedStream = await runGuard("https://demo.openrin.org/api/v1/admin/settings", "PATCH", {
-      body: hugePayload,
-    });
+    const oversizedStream = await runGuard(
+      "https://demo.openrin.org/api/v1/admin/settings",
+      "PATCH",
+      {
+        body: hugePayload,
+      },
+    );
     expect(oversizedStream.passed).toBe(false);
     expect((oversizedStream.res as Response).status).toBe(413);
 
-    // Non-blocked sibling prefix (media-shelf vs media) remains allowed
-    const allowedMediaShelf = await runGuard("https://demo.openrin.org/api/v1/admin/media-shelf", "POST");
-    expect(allowedMediaShelf.passed).toBe(true);
+    // 6. Blocks /v1/admin/modules and external plugin admin write endpoints while keeping GET allowed
+    for (const blockedPluginUrl of [
+      "https://demo.openrin.org/api/v1/admin/modules",
+      "https://demo.openrin.org/api/v1/admin/modules/demo-mode",
+      "https://demo.openrin.org/api/v1/admin/mailbox/mailboxes",
+      "https://demo.openrin.org/api/v1/admin/shortlinks",
+      "https://demo.openrin.org/api/v1/admin/friend-circle/sync-all",
+      "https://demo.openrin.org/api/v1/admin/media-shelf/sync-bangumi",
+      "https://demo.openrin.org/api/v1/admin/media-shelf/config",
+      "https://demo.openrin.org/api/v1/admin/downloads",
+      "https://demo.openrin.org/api/v1/admin/showcase/products",
+      "https://demo.openrin.org/api/v1/admin/guestbook/messages/1",
+      "https://demo.openrin.org/api/v1/admin/now/uses/1",
+      "https://demo.openrin.org/api/v1/admin/polls",
+      "https://demo.openrin.org/api/v1/admin/reactions",
+      "https://demo.openrin.org/api/v1/admin/entry-notice",
+    ]) {
+      const blocked = await runGuard(blockedPluginUrl, "POST");
+      expect(blocked.passed, blockedPluginUrl).toBe(false);
+      expect((blocked.res as Response).status, blockedPluginUrl).toBe(403);
+      expect((blocked.res as Response).headers.get("X-Rin-Cache-Scope")).toBe("none");
+      expect((blocked.res as Response).headers.get("X-Rin-Skip-D1-Bookmark")).toBe("1");
+
+      const allowedRead = await runGuard(blockedPluginUrl, "GET");
+      expect(allowedRead.passed, `GET ${blockedPluginUrl}`).toBe(true);
+    }
+
+    // Legitimate non-blocked sibling prefix (media-library vs media) and demo rollback remain allowed
+    const allowedMediaLibrary = await runGuard(
+      "https://demo.openrin.org/api/v1/admin/media-library",
+      "POST",
+    );
+    expect(allowedMediaLibrary.passed).toBe(true);
+    const allowedRollback = await runGuard(
+      "https://demo.openrin.org/api/v1/plugins/demo-mode/rollback",
+      "POST",
+    );
+    expect(allowedRollback.passed).toBe(true);
   });
 
   test("seedComments inserts multi-level threads in BFS order and skips broken/cyclic parentIds", async () => {
@@ -801,7 +956,12 @@ describe("@openrin/plugin-demo-mode", () => {
 
     const rows = sqlite
       .query("SELECT id, parent_id, user_id, content FROM comments ORDER BY id ASC")
-      .all() as Array<{ id: number; parent_id: number | null; user_id: number | null; content: string }>;
+      .all() as Array<{
+      id: number;
+      parent_id: number | null;
+      user_id: number | null;
+      content: string;
+    }>;
     expect(rows).toEqual([
       { id: 1, parent_id: null, user_id: null, content: "top level" },
       { id: 2, parent_id: 1, user_id: 1, content: "depth 1 reply" },
@@ -923,6 +1083,26 @@ CREATE TABLE download_resources (id INTEGER PRIMARY KEY AUTOINCREMENT, slug TEXT
     expect(entryNoticeSetting).not.toBeNull();
     expect(JSON.parse(entryNoticeSetting!.value_json).enabledOnPosts).toBe(true);
 
+    const mediaShelfSetting = sqlite
+      .query("SELECT value_json, is_public FROM site_settings WHERE key = 'mediaShelf.config'")
+      .get() as { value_json: string; is_public: number } | null;
+    expect(mediaShelfSetting).not.toBeNull();
+    expect(mediaShelfSetting!.is_public).toBe(0);
+    expect(JSON.parse(mediaShelfSetting!.value_json)).toEqual({
+      bangumiUsername: "",
+      syncTypes: ["anime", "book"],
+      autoSync: false,
+      pageTitle: "",
+    });
+
+    const modulesSetting = sqlite
+      .query("SELECT value_json FROM site_settings WHERE key = 'modules.states'")
+      .get() as { value_json: string } | null;
+    expect(modulesSetting).not.toBeNull();
+    const modulesStates = JSON.parse(modulesSetting!.value_json) as Record<string, boolean>;
+    expect(modulesStates["oauth-oidc"]).toBe(true);
+    expect("oauth-github" in modulesStates).toBe(false);
+
     // Simulate visitor mutations, then reset again
     sqlite.exec(`
       INSERT INTO shortlinks (code, target_url, title, description, status_code, enabled, clicks, created_at, updated_at)
@@ -1011,5 +1191,23 @@ CREATE TABLE showcase_products (id INTEGER PRIMARY KEY AUTOINCREMENT, slug TEXT 
       .query("SELECT url, blurhash FROM media_assets WHERE url = ?")
       .get(entryBase.url) as { url: string; blurhash: string } | null;
     expect(row?.blurhash).toBe(hash);
+  });
+
+  test("admin UI avoids duplicate badges and left accent borders", () => {
+    const settingsSrc = readFileSync(
+      join(import.meta.dir, "../admin/DemoSettingsSection.ts"),
+      "utf8",
+    );
+    expect(settingsSrc).not.toContain("RinBadge");
+    expect(settingsSrc).not.toContain("copy.badge");
+
+    const adminSrc = readFileSync(join(import.meta.dir, "../admin.ts"), "utf8");
+    expect(adminSrc).toContain("isSettingsRoute");
+    expect(adminSrc).toContain("pillDismissed");
+
+    const lessSrc = readFileSync(join(import.meta.dir, "../admin/demo-mode.less"), "utf8");
+    expect(lessSrc).not.toMatch(/border-left|border-inline-start/i);
+    expect(lessSrc).toContain("admin-save-bar");
+    expect(lessSrc).toContain("@media (max-width: 767px)");
   });
 });

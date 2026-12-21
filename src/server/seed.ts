@@ -3,8 +3,6 @@ import { getDemoCredentials } from "./config.ts";
 import { generateOpaqueToken } from "./crypto.ts";
 import { type DemoMediaManifestEntry, loadDemoSeedData } from "./data.ts";
 import { buildEntryContentQueue, prepareEntryInserts } from "./seed-archive.ts";
-import { seedInstalledEcosystemPlugins } from "./seed-ecosystem.ts";
-import { buildSocialContentQueue, seedComments } from "./seed-social.ts";
 import {
   buildSettingsAndTagsQueue,
   executeBatchedStatements,
@@ -12,6 +10,7 @@ import {
   getCachedPasswordHash,
   wipeTablesAndSeedAdmin,
 } from "./seed-cleanup.ts";
+import { seedInstalledEcosystemPlugins } from "./seed-ecosystem.ts";
 import {
   buildMediaVariantQueue,
   computeSeedFingerprint,
@@ -23,6 +22,7 @@ import {
   readMediaManifest,
   writeMediaManifestEntry,
 } from "./seed-media.ts";
+import { buildSocialContentQueue, seedComments } from "./seed-social.ts";
 
 export { computeSeedFingerprint, readMediaManifest, writeMediaManifestEntry };
 

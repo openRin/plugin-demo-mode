@@ -143,7 +143,10 @@ async function decompressSeedArchive(base64: string): Promise<SeedArchiveData> {
   return JSON.parse(json) as SeedArchiveData;
 }
 
-export function resolveRelativeArchivePath(baseDir: string, ref: string | null | undefined): string | null {
+export function resolveRelativeArchivePath(
+  baseDir: string,
+  ref: string | null | undefined,
+): string | null {
   if (!ref) return null;
   const trimmed = ref.trim();
   if (!trimmed.startsWith("./")) return null;
