@@ -651,7 +651,7 @@ export function buildPollRows(nowMs: number, nowIso: string) {
         1,
         "next-plugin-2026",
         "你最期待 OpenRin 下一个官方插件是什么？",
-        "welcome-to-rin",
+        null,
         0,
         isoOffset(nowMs, 30),
         148,
@@ -687,7 +687,7 @@ export function buildDownloadRows(nowMs: number, nowIso: string) {
   return [
     [
       "rin-starter-kit",
-      "welcome-to-rin",
+      null,
       "OpenRin 快速上手模板包",
       "v1.4.2",
       "4.8 MB",

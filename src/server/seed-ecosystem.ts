@@ -258,6 +258,8 @@ export async function seedInstalledEcosystemPlugins(
     );
   }
 
+  const welcomeEmbeds: Array<{ type: string; key: string }> = [];
+
   if (
     existingTables.has("polls") &&
     existingTables.has("poll_options") &&
@@ -268,6 +270,7 @@ export async function seedInstalledEcosystemPlugins(
       delStmt(db, "poll_votes"),
       delStmt(db, "poll_options"),
       delStmt(db, "polls"),
+      upsertSettingStmt(db, "polls.settings", { showPublicPage: true }, nowIso),
       ...buildMultiRowInsertStatements(db, {
         prefix:
           "INSERT INTO polls (id, slug, question, entry_slug, allow_multiple, status, expires_at, total_votes, created_at, updated_at)",
@@ -280,11 +283,13 @@ export async function seedInstalledEcosystemPlugins(
         rows: options,
       }),
     );
+    welcomeEmbeds.push({ type: "poll", key: "next-plugin-2026" });
   }
 
   if (existingTables.has("download_resources")) {
     queue.push(
       delStmt(db, "download_resources"),
+      upsertSettingStmt(db, "downloads.settings", { showPublicPage: true }, nowIso),
       ...buildMultiRowInsertStatements(db, {
         prefix:
           "INSERT INTO download_resources (slug, entry_slug, title, version, file_size, license, extract_code, note, mirrors_json, download_count, status, sort_order, created_at, updated_at)",
@@ -292,6 +297,37 @@ export async function seedInstalledEcosystemPlugins(
         rows: buildDownloadRows(nowMs, nowIso),
       }),
     );
+    welcomeEmbeds.unshift({ type: "download", key: "rin-starter-kit" });
+  }
+
+  const welcomeId = entryIdBySlug.get("welcome-to-rin");
+  if (welcomeEmbeds.length > 0 && welcomeId) {
+    const hasEntryEmbedsTable = existingTables.has("entry_embeds");
+    if (hasEntryEmbedsTable) {
+      queue.push(delStmt(db, "entry_embeds"));
+      queue.push(
+        ...buildMultiRowInsertStatements(db, {
+          prefix: "INSERT INTO entry_embeds (entry_id, embed_type, embed_key)",
+          rowPlaceholder: "(?, ?, ?)",
+          rows: welcomeEmbeds.map((e) => [welcomeId, e.type, e.key]),
+        }),
+      );
+    }
+    const mdAppend = welcomeEmbeds.map((e) => `\n\n[[${e.type}:${e.key}]]\n`).join("");
+    const htmlAppend = welcomeEmbeds
+      .map(
+        (e) =>
+          `\n<div class="rin-embed" data-rin-embed="${e.type}" data-rin-embed-key="${e.key}"></div>`,
+      )
+      .join("");
+    queue.push({
+      stmt: db
+        .prepare(
+          "UPDATE entry_translations SET content_md = content_md || ?, rendered_html = rendered_html || ? WHERE entry_id = ?",
+        )
+        .bind(mdAppend, htmlAppend, welcomeId),
+      weightChars: mdAppend.length + htmlAppend.length + 128,
+    });
   }
 
   if (existingTables.has("showcase_products")) {

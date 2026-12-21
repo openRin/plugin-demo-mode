@@ -1054,6 +1054,7 @@ CREATE TABLE polls (id INTEGER PRIMARY KEY AUTOINCREMENT, slug TEXT NOT NULL UNI
 CREATE TABLE poll_options (id INTEGER PRIMARY KEY AUTOINCREMENT, poll_id INTEGER NOT NULL, label TEXT NOT NULL, sort_order INTEGER NOT NULL DEFAULT 0, vote_count INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE poll_votes (id INTEGER PRIMARY KEY AUTOINCREMENT, poll_id INTEGER NOT NULL, option_id INTEGER NOT NULL, voter_hash TEXT NOT NULL, created_at TEXT NOT NULL);
 CREATE TABLE download_resources (id INTEGER PRIMARY KEY AUTOINCREMENT, slug TEXT NOT NULL UNIQUE, entry_slug TEXT, title TEXT NOT NULL, version TEXT, file_size TEXT, license TEXT, extract_code TEXT, note TEXT, mirrors_json TEXT NOT NULL DEFAULT '[]', download_count INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'active', sort_order INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+CREATE TABLE entry_embeds (entry_id INTEGER NOT NULL, embed_type TEXT NOT NULL, embed_key TEXT NOT NULL, PRIMARY KEY (entry_id, embed_type, embed_key));
     `);
     const db = createMockD1(sqlite);
 
@@ -1076,6 +1077,60 @@ CREATE TABLE download_resources (id INTEGER PRIMARY KEY AUTOINCREMENT, slug TEXT
     expect(count("polls")).toBe(2);
     expect(count("poll_options")).toBe(8);
     expect(count("download_resources")).toBe(3);
+    expect(count("entry_embeds")).toBe(2);
+
+    const downloadsSetting = sqlite
+      .query("SELECT value_json, is_public FROM site_settings WHERE key = 'downloads.settings'")
+      .get() as { value_json: string; is_public: number } | null;
+    expect(downloadsSetting).not.toBeNull();
+    expect(downloadsSetting!.is_public).toBe(1);
+    expect(JSON.parse(downloadsSetting!.value_json)).toEqual({ showPublicPage: true });
+
+    const pollsSetting = sqlite
+      .query("SELECT value_json, is_public FROM site_settings WHERE key = 'polls.settings'")
+      .get() as { value_json: string; is_public: number } | null;
+    expect(pollsSetting).not.toBeNull();
+    expect(pollsSetting!.is_public).toBe(1);
+    expect(JSON.parse(pollsSetting!.value_json)).toEqual({ showPublicPage: true });
+
+    const pollLegacy = sqlite
+      .query("SELECT entry_slug FROM polls WHERE slug = 'next-plugin-2026'")
+      .get() as { entry_slug: string | null };
+    expect(pollLegacy.entry_slug).toBeNull();
+    const downloadLegacy = sqlite
+      .query("SELECT entry_slug FROM download_resources WHERE slug = 'rin-starter-kit'")
+      .get() as { entry_slug: string | null };
+    expect(downloadLegacy.entry_slug).toBeNull();
+
+    const welcomeEmbedRows = sqlite
+      .query(
+        "SELECT embed_type, embed_key FROM entry_embeds ORDER BY embed_type ASC, embed_key ASC",
+      )
+      .all() as Array<{ embed_type: string; embed_key: string }>;
+    expect(welcomeEmbedRows).toEqual([
+      { embed_type: "download", embed_key: "rin-starter-kit" },
+      { embed_type: "poll", embed_key: "next-plugin-2026" },
+    ]);
+
+    const welcomeTr = sqlite
+      .query(
+        `SELECT et.content_md, et.rendered_html
+         FROM entry_translations et
+         JOIN entries e ON e.id = et.entry_id
+         WHERE e.slug = 'welcome-to-rin'`,
+      )
+      .all() as Array<{ content_md: string; rendered_html: string }>;
+    expect(welcomeTr.length).toBeGreaterThanOrEqual(1);
+    for (const row of welcomeTr) {
+      expect(row.content_md).toContain("[[download:rin-starter-kit]]");
+      expect(row.content_md).toContain("[[poll:next-plugin-2026]]");
+      expect(row.rendered_html).toContain(
+        '<div class="rin-embed" data-rin-embed="download" data-rin-embed-key="rin-starter-kit"></div>',
+      );
+      expect(row.rendered_html).toContain(
+        '<div class="rin-embed" data-rin-embed="poll" data-rin-embed-key="next-plugin-2026"></div>',
+      );
+    }
 
     const entryNoticeSetting = sqlite
       .query("SELECT value_json FROM site_settings WHERE key = 'entryNotice.config'")
@@ -1118,6 +1173,7 @@ CREATE TABLE download_resources (id INTEGER PRIMARY KEY AUTOINCREMENT, slug TEXT
     await resetDemoDatabase(db, {});
     expect(count("shortlinks")).toBe(5);
     expect(count("guestbook_messages")).toBe(6);
+    expect(count("entry_embeds")).toBe(2);
     expect(count("entry_reaction_votes")).toBe(0);
     expect(count("poll_votes")).toBe(0);
   });
