@@ -1,5 +1,4 @@
 import type { MiddlewareHandler } from "@openrin/contracts";
-import { setCacheScope, skipD1Bookmark } from "@openrin/server/cache-scope";
 
 const READ_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 const SETTINGS_WRITE_METHODS = new Set(["PATCH", "PUT", "POST"]);
@@ -56,8 +55,7 @@ function normalizePathname(rawPathname: string): string | null {
 
 function markNoCacheScope(c: Parameters<MiddlewareHandler>[0]): void {
   if (typeof c.header === "function") {
-    setCacheScope(c, "none");
-    skipD1Bookmark(c);
+    c.header("X-Rin-Skip-D1-Bookmark", "1");
   }
 }
 

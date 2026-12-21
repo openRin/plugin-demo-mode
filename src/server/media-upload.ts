@@ -1,11 +1,5 @@
 import type { RinD1Database } from "@openrin/contracts";
 import {
-  CACHE_SCOPE_HEADER,
-  D1_SKIP_BOOKMARK_HEADER,
-  setCacheScope,
-  skipD1Bookmark,
-} from "@openrin/server/cache-scope";
-import {
   type DemoMediaManifestEntry,
   type DemoMediaVariantRecord,
   getDemoSeedArchive,
@@ -34,8 +28,7 @@ export interface DemoRouteContext {
 const MAX_MEDIA_BODY_BYTES = 25 * 1024 * 1024; // 25 MiB
 
 export function markNoCache(c: { header(name: string, value: string): void }): void {
-  setCacheScope(c, "none");
-  skipD1Bookmark(c);
+  c.header("X-Rin-Skip-D1-Bookmark", "1");
 }
 
 export function requireAdminJson(c: DemoRouteContext): Response | null {
@@ -190,8 +183,7 @@ export async function handleDemoMediaUpload(
       status: uploadRes.status,
       headers: {
         "Content-Type": uploadRes.headers.get("Content-Type") ?? "application/json",
-        [CACHE_SCOPE_HEADER]: "none",
-        [D1_SKIP_BOOKMARK_HEADER]: "1",
+        "X-Rin-Skip-D1-Bookmark": "1",
       },
     });
   }

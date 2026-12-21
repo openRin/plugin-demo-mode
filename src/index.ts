@@ -1,6 +1,5 @@
 import { type RinD1Database, Router } from "@openrin/contracts";
 import type { ServerPluginDefinition } from "@openrin/plugin-kernel/server";
-import { setCacheScope } from "@openrin/server/cache-scope";
 import { rateLimit } from "@openrin/server/rate-limit";
 import { getDemoCredentials } from "./server/config.ts";
 import { getDemoSeedArchive } from "./server/data.ts";
@@ -55,9 +54,7 @@ export function createDemoApiRoutes(options: CreateDemoApiRoutesOptions = {}) {
       return c.json({ error: { code: "INTERNAL_ERROR", message: "Missing DB binding" } }, 500);
     }
     const res = await seedDemoIfUninitialized(db, env);
-    if (res.seeded) {
-      setCacheScope(c, "full", { deferStaticSync: true });
-    } else {
+    if (!res.seeded) {
       markNoCache(c);
     }
     return c.json(res, res.seeded ? 201 : 200);
@@ -73,7 +70,6 @@ export function createDemoApiRoutes(options: CreateDemoApiRoutesOptions = {}) {
       return c.json({ error: { code: "INTERNAL_ERROR", message: "Missing DB binding" } }, 500);
     }
     const res = await resetDemoDatabase(db, env);
-    setCacheScope(c, "full");
     return c.json({ rolledBack: true, cacheEpoch: res.cacheEpoch }, 200);
   });
 

@@ -289,13 +289,10 @@ describe("@openrin/plugin-demo-mode", () => {
 
     const firstRes = await routes.request("/seed", { method: "POST" }, { DB: db });
     expect(firstRes.status).toBe(201);
-    expect(firstRes.headers.get("X-Rin-Cache-Scope")).toBe("full");
-    expect(firstRes.headers.get("X-Rin-Cache-Defer-Sync")).toBe("1");
     expect(await firstRes.json()).toEqual({ seeded: true, cacheEpoch: 1 });
 
     const secondRes = await routes.request("/seed", { method: "POST" }, { DB: db });
     expect(secondRes.status).toBe(200);
-    expect(secondRes.headers.get("X-Rin-Cache-Scope")).toBe("none");
     expect(secondRes.headers.get("X-Rin-Skip-D1-Bookmark")).toBe("1");
     expect(await secondRes.json()).toEqual({ seeded: false });
 
@@ -394,7 +391,6 @@ describe("@openrin/plugin-demo-mode", () => {
     } as RequestInit);
     const unauthMediaRes = await routes.request(unauthMediaReq, undefined, { DB: db });
     expect(unauthMediaRes.status).toBe(401);
-    expect(unauthMediaRes.headers.get("X-Rin-Cache-Scope")).toBe("none");
     expect(unauthMediaRes.headers.get("X-Rin-Skip-D1-Bookmark")).toBe("1");
     expect(unauthMediaReq.bodyUsed).toBe(false);
     void unauthRead;
@@ -409,7 +405,6 @@ describe("@openrin/plugin-demo-mode", () => {
     });
     const memberMediaRes = await routes.request(memberMediaReq, undefined, { DB: db });
     expect(memberMediaRes.status).toBe(403);
-    expect(memberMediaRes.headers.get("X-Rin-Cache-Scope")).toBe("none");
     expect(memberMediaReq.bodyUsed).toBe(false);
 
     // Reject oversized Content-Length before buffering
@@ -427,7 +422,6 @@ describe("@openrin/plugin-demo-mode", () => {
       { DB: db },
     );
     expect(oversizedMediaRes.status).toBe(413);
-    expect(oversizedMediaRes.headers.get("X-Rin-Cache-Scope")).toBe("none");
 
     // Reject unknown archivePath and bad sha256
     const badPathForm = new FormData();
@@ -442,7 +436,6 @@ describe("@openrin/plugin-demo-mode", () => {
       { DB: db },
     );
     expect(badPathRes.status).toBe(400);
-    expect(badPathRes.headers.get("X-Rin-Cache-Scope")).toBe("none");
 
     const contentRoot = join(import.meta.dir, "../../content");
     const archive = getDemoSeedArchive();
@@ -475,7 +468,6 @@ describe("@openrin/plugin-demo-mode", () => {
         { DB: db },
       );
       expect(res.status).toBe(201);
-      expect(res.headers.get("X-Rin-Cache-Scope")).toBe("none");
       expect(res.headers.get("X-Rin-Skip-D1-Bookmark")).toBe("1");
     }
 
@@ -593,7 +585,6 @@ describe("@openrin/plugin-demo-mode", () => {
     // 1. Unauthenticated -> 401
     const unauthRes = await app.request("/rollback", { method: "POST" }, { DB: db });
     expect(unauthRes.status).toBe(401);
-    expect(unauthRes.headers.get("X-Rin-Cache-Scope")).toBe("none");
     expect(unauthRes.headers.get("X-Rin-Skip-D1-Bookmark")).toBe("1");
 
     // 2. Non-admin -> 403
@@ -603,7 +594,6 @@ describe("@openrin/plugin-demo-mode", () => {
       { DB: db },
     );
     expect(memberRes.status).toBe(403);
-    expect(memberRes.headers.get("X-Rin-Cache-Scope")).toBe("none");
 
     // 3. Seed first, mutate entries & site_settings, then rollback as admin -> 200
     const seedRes = await app.request("/seed", { method: "POST" }, { DB: db });
@@ -618,7 +608,6 @@ describe("@openrin/plugin-demo-mode", () => {
       { DB: db },
     );
     expect(rollbackRes.status).toBe(200);
-    expect(rollbackRes.headers.get("X-Rin-Cache-Scope")).toBe("full");
     expect(await rollbackRes.json()).toEqual({ rolledBack: true, cacheEpoch: 2 });
 
     const restoredWelcome = sqlite
@@ -636,7 +625,6 @@ describe("@openrin/plugin-demo-mode", () => {
     const routes = createDemoApiRoutes();
     const infoRes = await routes.request("/info", undefined, { RIN_DEMO_USERNAME: "sandbox" });
     expect(infoRes.status).toBe(200);
-    expect(infoRes.headers.get("X-Rin-Cache-Scope")).toBe("none");
     expect(infoRes.headers.get("Cache-Control")).toBe("no-store");
     expect(await infoRes.json()).toEqual({
       enabled: true,
@@ -647,7 +635,6 @@ describe("@openrin/plugin-demo-mode", () => {
 
     const manifestRes = await routes.request("/media-manifest", undefined, {});
     expect(manifestRes.status).toBe(200);
-    expect(manifestRes.headers.get("X-Rin-Cache-Scope")).toBe("none");
     expect(manifestRes.headers.get("Cache-Control")).toBe("no-store");
 
     const mw = demoApiMiddleware;
@@ -863,7 +850,6 @@ describe("@openrin/plugin-demo-mode", () => {
       const blocked = await runGuard(blockedPluginUrl, "POST");
       expect(blocked.passed, blockedPluginUrl).toBe(false);
       expect((blocked.res as Response).status, blockedPluginUrl).toBe(403);
-      expect((blocked.res as Response).headers.get("X-Rin-Cache-Scope")).toBe("none");
       expect((blocked.res as Response).headers.get("X-Rin-Skip-D1-Bookmark")).toBe("1");
 
       const allowedRead = await runGuard(blockedPluginUrl, "GET");
