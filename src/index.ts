@@ -1,6 +1,7 @@
 import { type RinD1Database, Router } from "@openrin/contracts";
 import type { ServerPluginDefinition } from "@openrin/plugin-kernel/server";
 import { setCacheScope } from "@openrin/server/cache-scope";
+import { rateLimit } from "@openrin/server/rate-limit";
 import { getDemoCredentials } from "./server/config.ts";
 import { getDemoSeedArchive } from "./server/data.ts";
 import { demoApiMiddleware } from "./server/guard.ts";
@@ -46,7 +47,7 @@ export function createDemoApiRoutes(options: CreateDemoApiRoutesOptions = {}) {
     });
   });
 
-  app.post("/seed", async (c) => {
+  app.post("/seed", rateLimit({ scope: "demo-seed", limit: 10, windowSec: 60 }), async (c) => {
     const env = (c.env ?? {}) as Record<string, unknown>;
     const db = env.DB as RinD1Database | undefined;
     if (!db) {
@@ -86,7 +87,7 @@ const plugin: ServerPluginDefinition = {
   name: "Demo Mode",
   description:
     "Curated bilingual sandbox with automatic hourly Cron rollback and safety guardrails.",
-  version: "2.0.0",
+  version: "1.0.0",
   defaultEnabled: true,
   inject: {
     required: ["router", "cron"],

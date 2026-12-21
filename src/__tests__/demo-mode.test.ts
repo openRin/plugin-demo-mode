@@ -1210,4 +1210,44 @@ CREATE TABLE showcase_products (id INTEGER PRIMARY KEY AUTOINCREMENT, slug TEXT 
     expect(lessSrc).toContain("admin-save-bar");
     expect(lessSrc).toContain("@media (max-width: 767px)");
   });
+
+  test("seedDemoIfUninitialized rethrows transient D1 errors instead of wiping initialized tables", async () => {
+    const sqlite = new Database(":memory:");
+    sqlite.exec(SCHEMA_SQL);
+    sqlite
+      .prepare(
+        "INSERT INTO users (username, display_name, role, status, created_at, updated_at) VALUES ('kept', 'Kept', 'admin', 'active', '', '')",
+      )
+      .run();
+
+    const transientErrorDb: RinD1Database = {
+      prepare() {
+        return {
+          bind() {
+            return this;
+          },
+          async first() {
+            throw new Error("D1_ERROR: transient overloaded");
+          },
+          async all() {
+            throw new Error("D1_ERROR: transient overloaded");
+          },
+          async run() {
+            throw new Error("D1_ERROR: transient overloaded");
+          },
+        } as unknown as RinD1PreparedStatement;
+      },
+      async batch() {
+        throw new Error("D1_ERROR: transient overloaded");
+      },
+    };
+
+    await expect(seedDemoIfUninitialized(transientErrorDb, {})).rejects.toThrow(
+      /transient overloaded/,
+    );
+    const kept = sqlite.query("SELECT username FROM users WHERE username = 'kept'").get() as {
+      username: string;
+    } | null;
+    expect(kept?.username).toBe("kept");
+  });
 });

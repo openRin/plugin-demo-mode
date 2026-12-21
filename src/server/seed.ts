@@ -174,7 +174,14 @@ export async function resetDemoDatabase(
   return { cacheEpoch: nextEpoch };
 }
 
-export async function seedDemoIfUninitialized(
+const seedInFlight = new WeakMap<object, Promise<{ seeded: boolean; cacheEpoch?: number }>>();
+
+function isMissingSchemaError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  return /no such (?:table|column)/i.test(msg);
+}
+
+async function runSeedDemoIfUninitialized(
   db: RinD1Database,
   env: Record<string, unknown>,
 ): Promise<{ seeded: boolean; cacheEpoch?: number }> {
@@ -209,7 +216,12 @@ export async function seedDemoIfUninitialized(
     existingTables = new Set(
       (res[2]?.results ?? []).map((r) => String(r.name ?? "")).filter(Boolean),
     );
-  } catch {
+  } catch (err) {
+    // Only treat missing schema tables as uninitialized; rethrow real/transient D1 errors
+    // so a temporary hiccup can never wipe an initialized demo database.
+    if (!isMissingSchemaError(err)) {
+      throw err;
+    }
     initialized = false;
     mediaManifest = await readMediaManifest(db);
   }
@@ -221,4 +233,22 @@ export async function seedDemoIfUninitialized(
 
   const res = await resetDemoDatabase(db, env, { prevEpoch, mediaManifest, existingTables });
   return { seeded: true, cacheEpoch: res.cacheEpoch };
+}
+
+export async function seedDemoIfUninitialized(
+  db: RinD1Database,
+  env: Record<string, unknown>,
+): Promise<{ seeded: boolean; cacheEpoch?: number }> {
+  const key = db as unknown as object;
+  const existing = seedInFlight.get(key);
+  if (existing) {
+    return existing;
+  }
+  const promise = runSeedDemoIfUninitialized(db, env).finally(() => {
+    if (seedInFlight.get(key) === promise) {
+      seedInFlight.delete(key);
+    }
+  });
+  seedInFlight.set(key, promise);
+  return promise;
 }
