@@ -1,15 +1,7 @@
 import type { RinD1Database, RinD1PreparedStatement } from "@openrin/contracts";
 import { renderMarkdownEdgeFallback } from "@openrin/markdown/edge";
-import {
-  type DemoFeedSeed,
-  resolveRelativeArchivePath,
-  rewriteMarkdownImageRefs,
-} from "./data.ts";
-import {
-  buildMultiRowInsertStatements,
-  type QueuedStatement,
-  slugifyTag,
-} from "./seed-cleanup.ts";
+import { type DemoFeedSeed, resolveRelativeArchivePath, rewriteMarkdownImageRefs } from "./data.ts";
+import { buildMultiRowInsertStatements, type QueuedStatement, slugifyTag } from "./seed-cleanup.ts";
 
 function deterministicPv(slug: string): number {
   let h = 5381;

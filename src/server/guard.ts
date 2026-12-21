@@ -1,11 +1,12 @@
 import type { MiddlewareHandler } from "@openrin/contracts";
+import { setCacheScope, skipD1Bookmark } from "@openrin/server/cache-scope";
 
 const READ_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 const SETTINGS_WRITE_METHODS = new Set(["PATCH", "PUT", "POST"]);
 const MAX_SETTINGS_BODY_BYTES = 1024 * 1024; // 1 MiB
 
 const BLOCKED_DEMO_WRITE_RE =
-  /^(?:\/api)?\/v1\/(?:setup(?:\/|$)|auth\/profile(?:\/|$)|users(?:\/|$)|tokens(?:\/|$)|admin\/(?:plugins|import|media|ai|db-migrator|notifications|oauth-oidc|users)(?:\/|$))/;
+  /^(?:\/api)?\/v1\/(?:setup(?:\/|$)|auth\/profile(?:\/|$)|users(?:\/|$)|tokens(?:\/|$)|admin\/(?:plugins|modules|import|media|ai|db-migrator|notifications|oauth-oidc|users|mailbox|shortlinks|friend-circle|media-shelf|downloads|showcase|guestbook|now|polls|reactions|entry-notice)(?:\/|$))/;
 
 const SETTINGS_WRITE_RE = /^(?:\/api)?\/v1\/admin\/settings$/;
 
@@ -53,7 +54,15 @@ function normalizePathname(rawPathname: string): string | null {
   return `/${segments.join("/")}`;
 }
 
+function markNoCacheScope(c: Parameters<MiddlewareHandler>[0]): void {
+  if (typeof c.header === "function") {
+    setCacheScope(c, "none");
+    skipD1Bookmark(c);
+  }
+}
+
 function badRequestJson(c: Parameters<MiddlewareHandler>[0]): Response {
+  markNoCacheScope(c);
   const lang = resolveLocale(c.req.header("X-Rin-Locale") ?? c.req.header("Accept-Language"));
   return c.json(
     {
@@ -67,6 +76,7 @@ function badRequestJson(c: Parameters<MiddlewareHandler>[0]): Response {
 }
 
 function payloadTooLargeJson(c: Parameters<MiddlewareHandler>[0]): Response {
+  markNoCacheScope(c);
   const lang = resolveLocale(c.req.header("X-Rin-Locale") ?? c.req.header("Accept-Language"));
   return c.json(
     {
@@ -84,6 +94,7 @@ function forbiddenJson(
   c: Parameters<MiddlewareHandler>[0],
   key: "demo.actionDisabled" | "demo.sensitiveSettingsDisabled",
 ): Response {
+  markNoCacheScope(c);
   const lang = resolveLocale(c.req.header("X-Rin-Locale") ?? c.req.header("Accept-Language"));
   const message =
     key === "demo.sensitiveSettingsDisabled"

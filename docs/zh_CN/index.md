@@ -12,11 +12,11 @@
 >   - `/v1/auth/profile/*`
 >   - `/v1/users/*`
 >   - `/v1/tokens/*`
->   - `/v1/admin/plugins/*`
->   - `/v1/admin/import/*`
->   - `/v1/admin/media/*`
->   - `/v1/admin/ai/*`
-> - **受限的设置更新字段**（`PATCH /v1/admin/settings`，返回 `403 FORBIDDEN`）：禁止修改 `corsOrigins`、`oauth`、`storage`、`ai`、`webhook`、`turnstile`；站点基本信息、主题外观、文章、随笔、标签、评论与友链等日常编辑保持开放。
+>   - `/v1/admin/plugins/*`、`/v1/admin/modules/*`
+>   - `/v1/admin/import/*`、`/v1/admin/media/*`、`/v1/admin/ai/*`
+>   - `/v1/admin/db-migrator/*`、`/v1/admin/notifications/*`、`/v1/admin/oauth-oidc/*`、`/v1/admin/users/*`
+>   - 外部生态插件后台写操作（保留只读预览）：`/v1/admin/mailbox/*`、`/v1/admin/shortlinks/*`、`/v1/admin/friend-circle/*`、`/v1/admin/media-shelf/*`、`/v1/admin/downloads/*`、`/v1/admin/showcase/*`、`/v1/admin/guestbook/*`、`/v1/admin/now/*`、`/v1/admin/polls/*`、`/v1/admin/reactions/*`、`/v1/admin/entry-notice/*`
+> - **受限的设置更新字段**（`PATCH /v1/admin/settings`，返回 `403 FORBIDDEN`）：禁止修改 `corsOrigins`、`oauth`、`oauthOidc`、`storage`、`ai`、`webhook`、`turnstile`；站点基本信息、主题外观、文章、随笔、标签、评论与友链等日常编辑保持开放。
 
 ## 界面预览
 

@@ -1,12 +1,4 @@
-import {
-  confirmDialog,
-  RinBadge,
-  RinButton,
-  RinCard,
-  RinColumn,
-  RinRow,
-  toast,
-} from "@openrin/ui";
+import { confirmDialog, RinButton, RinCard, RinColumn, RinRow, toast } from "@openrin/ui";
 import { Info, RotateCcw } from "lucide-vue-next";
 import { defineComponent, h, ref } from "vue";
 import { type DemoInfoPayload, getDemoCopy } from "./admin-i18n.ts";
@@ -105,10 +97,13 @@ export function createDemoSettingsSection(locale: { readonly value: string }) {
                                 h(Info, { size: 15 }),
                                 h(
                                   "h2",
-                                  { class: "rin-text", "data-size": "sm", "data-weight": "semibold" },
+                                  {
+                                    class: "rin-text",
+                                    "data-size": "sm",
+                                    "data-weight": "semibold",
+                                  },
                                   copy.settingsTitle,
                                 ),
-                                h(RinBadge, { tone: "accent" }, { default: () => copy.badge }),
                               ],
                             },
                           ),
@@ -130,7 +125,10 @@ export function createDemoSettingsSection(locale: { readonly value: string }) {
                                   {
                                     default: () => [
                                       rollingBack.value ? null : h(RotateCcw, { size: 14 }),
-                                      h("span", rollingBack.value ? copy.rollingBack : copy.rollbackBtn),
+                                      h(
+                                        "span",
+                                        rollingBack.value ? copy.rollingBack : copy.rollbackBtn,
+                                      ),
                                     ],
                                   },
                                 ),

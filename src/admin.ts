@@ -1,10 +1,11 @@
 import type { AdminPluginDefinition } from "@openrin/plugin-kernel/admin";
 import { RinBadge, RinButton, RinCard, RinColumn, RinRow } from "@openrin/ui";
-import { Info, LogIn } from "lucide-vue-next";
+import { Info, LogIn, X } from "lucide-vue-next";
 import { computed, defineComponent, h, onMounted, ref } from "vue";
 import { useRouter } from "vue-router";
 import { type DemoInfoPayload, getDemoCopy } from "./admin/admin-i18n.ts";
 import { createDemoSettingsSection } from "./admin/DemoSettingsSection.ts";
+import "./admin/demo-mode.less";
 
 function createDemoOverlay(locale: { readonly value: string }) {
   return defineComponent({
@@ -14,10 +15,14 @@ function createDemoOverlay(locale: { readonly value: string }) {
       const info = ref<DemoInfoPayload | null>(null);
       const signingIn = ref(false);
       const errorMsg = ref("");
+      const pillDismissed = ref(false);
 
       const routePath = computed(() => router.currentRoute.value.path);
       const isLoginRoute = computed(() => routePath.value === "/login");
-      const isAuthRoute = computed(() => routePath.value === "/login" || routePath.value === "/setup");
+      const isAuthRoute = computed(
+        () => routePath.value === "/login" || routePath.value === "/setup",
+      );
+      const isSettingsRoute = computed(() => routePath.value === "/settings");
 
       onMounted(async () => {
         try {
@@ -65,105 +70,106 @@ function createDemoOverlay(locale: { readonly value: string }) {
         const copy = getDemoCopy(locale.value);
 
         if (isLoginRoute.value) {
-          return h(
-            "div",
-            {
-              style:
-                "position: fixed; left: 50%; bottom: 1.25rem; transform: translateX(-50%); z-index: 40; width: min(360px, calc(100vw - 2rem));",
-            },
-            [
-              h(
-                RinCard,
-                { variant: "elevated", padding: "sm" },
-                {
-                  default: () =>
-                    h(
-                      RinColumn,
-                      { gap: 2 },
-                      {
-                        default: () => [
-                          h(
-                            RinRow,
-                            { gap: 2, align: "center", justify: "between" },
-                            {
-                              default: () => [
-                                h(
-                                  RinRow,
-                                  { gap: 2, align: "center" },
-                                  {
-                                    default: () => [
-                                      h(Info, { size: 15 }),
-                                      h(RinBadge, { tone: "accent" }, { default: () => copy.title }),
-                                    ],
-                                  },
-                                ),
-                                h(
-                                  "span",
-                                  { class: "rin-text", "data-size": "xs", "data-tone": "muted" },
-                                  copy.desc,
-                                ),
-                              ],
-                            },
-                          ),
-                          h(
-                            RinRow,
-                            { gap: 2, align: "center", wrap: true },
-                            {
-                              default: () => [
-                                h(
-                                  RinBadge,
-                                  { tone: "muted" },
-                                  { default: () => `${copy.username}: ${info.value!.username}` },
-                                ),
-                                h(
-                                  RinBadge,
-                                  { tone: "muted" },
-                                  { default: () => `${copy.password}: ${info.value!.password}` },
-                                ),
-                              ],
-                            },
-                          ),
-                          errorMsg.value
-                            ? h(
-                                "p",
-                                { class: "rin-text", "data-size": "xs", "data-tone": "danger" },
-                                errorMsg.value,
-                              )
-                            : null,
-                          h(
-                            RinButton,
-                            {
-                              variant: "primary",
-                              size: "sm",
-                              disabled: signingIn.value,
-                              style: "width: 100%;",
-                              onClick: signInDemo,
-                            },
-                            {
-                              default: () => [
-                                h(LogIn, { size: 14 }),
-                                h("span", signingIn.value ? copy.signingIn : copy.signInBtn),
-                              ],
-                            },
-                          ),
-                        ],
-                      },
-                    ),
-                },
-              ),
-            ],
-          );
+          return h("div", { class: "demo-mode-login-card" }, [
+            h(
+              RinCard,
+              { variant: "elevated", padding: "sm" },
+              {
+                default: () =>
+                  h(
+                    RinColumn,
+                    { gap: 2 },
+                    {
+                      default: () => [
+                        h(
+                          RinRow,
+                          { gap: 2, align: "center", justify: "between" },
+                          {
+                            default: () => [
+                              h(
+                                RinRow,
+                                { gap: 2, align: "center" },
+                                {
+                                  default: () => [
+                                    h(Info, { size: 15 }),
+                                    h(RinBadge, { tone: "accent" }, { default: () => copy.title }),
+                                  ],
+                                },
+                              ),
+                              h(
+                                "span",
+                                { class: "rin-text", "data-size": "xs", "data-tone": "muted" },
+                                copy.desc,
+                              ),
+                            ],
+                          },
+                        ),
+                        h(
+                          RinRow,
+                          { gap: 2, align: "center", wrap: true },
+                          {
+                            default: () => [
+                              h(
+                                RinBadge,
+                                { tone: "muted" },
+                                { default: () => `${copy.username}: ${info.value!.username}` },
+                              ),
+                              h(
+                                RinBadge,
+                                { tone: "muted" },
+                                { default: () => `${copy.password}: ${info.value!.password}` },
+                              ),
+                            ],
+                          },
+                        ),
+                        errorMsg.value
+                          ? h(
+                              "p",
+                              { class: "rin-text", "data-size": "xs", "data-tone": "danger" },
+                              errorMsg.value,
+                            )
+                          : null,
+                        h(
+                          RinButton,
+                          {
+                            variant: "primary",
+                            size: "sm",
+                            disabled: signingIn.value,
+                            style: "width: 100%;",
+                            onClick: signInDemo,
+                          },
+                          {
+                            default: () => [
+                              h(LogIn, { size: 14 }),
+                              h("span", signingIn.value ? copy.signingIn : copy.signInBtn),
+                            ],
+                          },
+                        ),
+                      ],
+                    },
+                  ),
+              },
+            ),
+          ]);
         }
 
-        if (!isAuthRoute.value) {
-          return h(
-            "div",
-            {
-              style:
-                "position: fixed; right: 1rem; bottom: 1rem; z-index: 35; pointer-events: none;",
-            },
-            [h(RinBadge, { tone: "accent" }, { default: () => copy.badge })],
-          );
+        if (!isAuthRoute.value && !isSettingsRoute.value && !pillDismissed.value) {
+          return h("div", { class: "demo-mode-pill", role: "status", "aria-live": "polite" }, [
+            h("span", { class: "demo-mode-pill__label" }, copy.badge),
+            h(
+              "button",
+              {
+                type: "button",
+                class: "demo-mode-pill__dismiss",
+                "aria-label": copy.dismissBadge,
+                title: copy.dismissBadge,
+                onClick: () => {
+                  pillDismissed.value = true;
+                },
+              },
+              [h(X, { size: 12 })],
+            ),
+          ]);
         }
 
         return null;

@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { extname, join, relative } from "node:path";
 import { deflateRawSync } from "node:zlib";
-import { renderMarkdownBrowser } from "@openrin/markdown/browser";
+import { renderMarkdownWithHooks } from "@openrin/markdown/browser";
 import { renderMarkdownEdgeFallback } from "@openrin/markdown/edge";
 import { hashPassword } from "../src/server/crypto.ts";
 
@@ -250,7 +250,7 @@ export async function buildSeedManifest(
       files[relPath] = raw;
       if (ext === ".md") {
         const { body } = parseFrontmatter(raw);
-        const res = await renderMarkdownBrowser(body, {
+        const res = await renderMarkdownWithHooks(body, {
           renderMath: katex
             ? async (expr, displayMode) =>
                 katex.renderToString(expr, {
@@ -265,7 +265,7 @@ export async function buildSeedManifest(
           toc: res.toc,
           features: res.features as unknown as Record<string, unknown>,
           renderVersion: res.renderVersion,
-          renderMode: res.renderMode,
+          renderMode: katex ? "browser-full" : res.renderMode,
           plainText: res.plainText,
         };
       }
@@ -311,11 +311,17 @@ export async function buildSeedManifest(
   const posts: PrebuiltFeedSeed[] = [];
   const pages: PrebuiltFeedSeed[] = [];
 
-  for (const [baseDir, groupFiles] of [...postGroups.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+  for (const [baseDir, groupFiles] of [...postGroups.entries()].sort((a, b) =>
+    a[0].localeCompare(b[0]),
+  )) {
     const parsedFiles = groupFiles
       .map((f) => ({ filename: f.filename, ...parseFrontmatter(f.raw) }))
       .sort((a, b) =>
-        a.filename === "index.md" ? -1 : b.filename === "index.md" ? 1 : a.filename.localeCompare(b.filename),
+        a.filename === "index.md"
+          ? -1
+          : b.filename === "index.md"
+            ? 1
+            : a.filename.localeCompare(b.filename),
       );
 
     const primary = parsedFiles[0];
@@ -326,7 +332,9 @@ export async function buildSeedManifest(
     const slug = typeof d.slug === "string" && d.slug ? d.slug : folderSlug;
     const id = typeof d.id === "string" && d.id ? d.id : `${isPage ? "page" : "post"}-${slug}`;
     const status =
-      d.status === "draft" || d.status === "archived" || d.status === "published" ? d.status : "published";
+      d.status === "draft" || d.status === "archived" || d.status === "published"
+        ? d.status
+        : "published";
 
     const translations: PrebuiltTranslationSeed[] = parsedFiles.map((pf) => {
       const locale =
@@ -368,14 +376,22 @@ export async function buildSeedManifest(
     else posts.push(item);
   }
 
-  posts.sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.createdAt.localeCompare(a.createdAt));
+  posts.sort(
+    (a, b) => Number(b.pinned) - Number(a.pinned) || b.createdAt.localeCompare(a.createdAt),
+  );
 
   const moments: PrebuiltMomentSeed[] = [];
-  for (const [baseDir, groupFiles] of [...momentGroups.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+  for (const [baseDir, groupFiles] of [...momentGroups.entries()].sort((a, b) =>
+    a[0].localeCompare(b[0]),
+  )) {
     const parsedFiles = groupFiles
       .map((f) => ({ filename: f.filename, ...parseFrontmatter(f.raw) }))
       .sort((a, b) =>
-        a.filename === "index.md" ? -1 : b.filename === "index.md" ? 1 : a.filename.localeCompare(b.filename),
+        a.filename === "index.md"
+          ? -1
+          : b.filename === "index.md"
+            ? 1
+            : a.filename.localeCompare(b.filename),
       );
     const primary = parsedFiles[0];
     if (!primary) continue;
@@ -396,7 +412,10 @@ export async function buildSeedManifest(
     }
     const createdAt = typeof d.createdAt === "string" ? d.createdAt : "2026-01-01T00:00:00.000Z";
     moments.push({
-      id: typeof d.id === "string" && d.id ? d.id : `moment-${baseDir.split("/")[1] ?? moments.length + 1}`,
+      id:
+        typeof d.id === "string" && d.id
+          ? d.id
+          : `moment-${baseDir.split("/")[1] ?? moments.length + 1}`,
       content: primary.body,
       compiled: compiledMap[`${baseDir}/${primary.filename}`]!,
       translations,
@@ -414,7 +433,7 @@ export async function buildSeedManifest(
     generatedAt: new Date().toISOString(),
     contentHash: computeContentHash(files, images),
     defaultPasswordHash: await hashPassword("demo1234"),
-    footerHtml: renderMarkdownEdgeFallback(DEMO_FOOTER_MD).renderedHtml,
+    footerHtml: (await renderMarkdownEdgeFallback(DEMO_FOOTER_MD)).renderedHtml,
     posts,
     pages,
     moments,

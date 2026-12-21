@@ -1,5 +1,10 @@
 import { describe, expect, test } from "bun:test";
-import { DEMO_COPY, type DemoCopy, getDemoCopy, type SupportedLocale } from "../admin/admin-i18n.ts";
+import {
+  DEMO_COPY,
+  type DemoCopy,
+  getDemoCopy,
+  type SupportedLocale,
+} from "../admin/admin-i18n.ts";
 
 describe("demo-mode admin i18n", () => {
   const locales = Object.keys(DEMO_COPY) as SupportedLocale[];

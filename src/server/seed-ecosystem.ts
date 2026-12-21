@@ -28,16 +28,17 @@ function upsertSettingStmt(
   key: string,
   value: unknown,
   nowIso: string,
+  isPublic: 0 | 1 = 1,
 ): QueuedStatement {
   const json = JSON.stringify(value);
   return {
     stmt: db
       .prepare(
         `INSERT INTO site_settings (key, value_json, is_public, updated_at)
-         VALUES (?, ?, 1, ?)
-         ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, is_public = 1, updated_at = excluded.updated_at`,
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, is_public = excluded.is_public, updated_at = excluded.updated_at`,
       )
-      .bind(key, json, nowIso),
+      .bind(key, json, isPublic, nowIso),
     weightChars: key.length + json.length + 64,
   };
 }
@@ -188,7 +189,7 @@ export async function seedInstalledEcosystemPlugins(
   if (existingTables.has("media_shelf_items")) {
     queue.push(
       delStmt(db, "media_shelf_items"),
-      upsertSettingStmt(db, "mediaShelf.config", DEFAULT_MEDIA_SHELF_CONFIG, nowIso),
+      upsertSettingStmt(db, "mediaShelf.config", DEFAULT_MEDIA_SHELF_CONFIG, nowIso, 0),
       ...buildMultiRowInsertStatements(db, {
         prefix:
           "INSERT INTO media_shelf_items (category, status, title, original_title, cover_url, external_url, source, source_id, progress, total_progress, rating, note, updated_at, created_at)",
