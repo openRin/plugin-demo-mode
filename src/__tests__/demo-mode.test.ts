@@ -609,6 +609,123 @@ describe("@openrin/plugin-demo-mode", () => {
 
     const allowedSection = await runPatch({ sections: { comments: { moderationMode: "auto" } } });
     expect(allowedSection.passed).toBe(true);
+
+    // Helper for arbitrary URL / method / headers
+    const runGuard = async (
+      url: string,
+      method = "POST",
+      init?: { body?: string; headers?: Record<string, string> },
+    ) => {
+      let passed = false;
+      const req = new Request(url, {
+        method,
+        headers: init?.headers ?? (init?.body ? { "Content-Type": "application/json" } : undefined),
+        body: init?.body,
+      });
+      const res = await mw(
+        {
+          req: {
+            method: req.method,
+            url: req.url,
+            raw: req,
+            header: (name: string) => req.headers.get(name) ?? undefined,
+          },
+          json: (data: unknown, status = 200) =>
+            new Response(JSON.stringify(data), { status }),
+        } as never,
+        async () => {
+          passed = true;
+        },
+      );
+      return { passed, res };
+    };
+
+    // 1. Blocks sections.oauthOidc (camelCase used by @openrin/plugin-oauth-oidc) & legacy oauth-oidc
+    for (const sectionKey of ["oauthOidc", "oauth-oidc"]) {
+      const blockedOidc = await runPatch({
+        sections: {
+          [sectionKey]: {
+            providers: [{ id: "rogue", allowSignUp: true, defaultRole: "admin" }],
+          },
+        },
+      });
+      expect(blockedOidc.passed).toBe(false);
+      expect((blockedOidc.res as Response).status).toBe(403);
+    }
+
+    // 2. Normalizes repeated/trailing slashes & percent-encoding on /v1/admin/settings
+    for (const settingsUrl of [
+      "https://demo.openrin.org/api/v1/admin/settings//",
+      "https://demo.openrin.org/api/v1//admin/settings",
+      "https://demo.openrin.org/api/v1/admin/settings///",
+      "https://demo.openrin.org/api/v1/admin/%73ettings//",
+    ]) {
+      for (const method of ["PATCH", "PUT", "POST"]) {
+        const blocked = await runGuard(settingsUrl, method, {
+          body: JSON.stringify({ sections: { oauthOidc: { providers: [] } } }),
+        });
+        expect(blocked.passed).toBe(false);
+        expect((blocked.res as Response).status).toBe(403);
+      }
+
+      const allowedDiff = await runGuard(settingsUrl, "PATCH", {
+        body: JSON.stringify({ adminMenu: [{ id: "builtin:entries", kind: "item", visible: true }] }),
+      });
+      expect(allowedDiff.passed).toBe(true);
+      expect(allowedDiff.res).toBeUndefined();
+    }
+
+    // 3. Blocks mutating /v1/admin/notifications and /v1/admin/oauth-oidc endpoints
+    for (const blockedUrl of [
+      "https://demo.openrin.org/api/v1/admin/notifications",
+      "https://demo.openrin.org/api/v1/admin/notifications/channels",
+      "https://demo.openrin.org/api/v1/admin/notifications/channels/1/test",
+      "https://demo.openrin.org/api/v1/admin/oauth-oidc/discover",
+    ]) {
+      const blocked = await runGuard(blockedUrl, "POST");
+      expect(blocked.passed).toBe(false);
+      expect((blocked.res as Response).status).toBe(403);
+    }
+
+    // 4. Blocks encoded path & repeated slash bypass attempts; rejects malformed percent-encoding
+    for (const bypassUrl of [
+      "https://demo.openrin.org/api/v1/admin/%75sers",
+      "https://demo.openrin.org/api/v1/admin/users//",
+      "https://demo.openrin.org/api/v1/%75sers",
+      "https://demo.openrin.org/api/v1//users///",
+      "https://demo.openrin.org/api/v1/admin//plugins",
+      "https://demo.openrin.org/api/v1/public/%2e%2e/admin/notifications",
+    ]) {
+      const blocked = await runGuard(bypassUrl, "POST");
+      expect(blocked.passed).toBe(false);
+      expect((blocked.res as Response).status).toBe(403);
+    }
+
+    const malformedPath = await runGuard("https://demo.openrin.org/api/v1/admin/%ZZ", "POST");
+    expect(malformedPath.passed).toBe(false);
+    expect((malformedPath.res as Response).status).toBe(400);
+
+    // 5. Rejects oversized settings body (> 1 MiB) before full JSON buffering
+    const oversizedHeader = await runGuard("https://demo.openrin.org/api/v1/admin/settings", "PATCH", {
+      body: JSON.stringify({ siteName: "ok" }),
+      headers: {
+        "Content-Type": "application/json",
+        "Content-Length": String(2 * 1024 * 1024),
+      },
+    });
+    expect(oversizedHeader.passed).toBe(false);
+    expect((oversizedHeader.res as Response).status).toBe(413);
+
+    const hugePayload = JSON.stringify({ siteName: "x".repeat(1024 * 1024 + 64) });
+    const oversizedStream = await runGuard("https://demo.openrin.org/api/v1/admin/settings", "PATCH", {
+      body: hugePayload,
+    });
+    expect(oversizedStream.passed).toBe(false);
+    expect((oversizedStream.res as Response).status).toBe(413);
+
+    // Non-blocked sibling prefix (media-shelf vs media) remains allowed
+    const allowedMediaShelf = await runGuard("https://demo.openrin.org/api/v1/admin/media-shelf", "POST");
+    expect(allowedMediaShelf.passed).toBe(true);
   });
 
   test("seedComments inserts multi-level threads in BFS order and skips broken/cyclic parentIds", async () => {
