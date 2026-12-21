@@ -20,7 +20,12 @@
   },
   "version": "1.0.0",
   "author": "openRin",
+  "affectsPublicSite": false,
   "server": "src/index.ts",
   "admin": "src/admin.ts",
-  "defaultEnabled": true
+  "defaultEnabled": true,
+  "serverCapabilities": {
+    "routes": ["/v1/plugins/demo-mode"],
+    "services": ["router", "cron"]
+  }
 }
