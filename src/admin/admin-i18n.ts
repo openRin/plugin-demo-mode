@@ -42,7 +42,7 @@ export const DEMO_COPY: Record<SupportedLocale, DemoCopy> = {
     dismissBadge: "隱藏演示提示",
     settingsTitle: "演示模式",
     settingsDesc:
-      "強制將演示站文章、評論、動態與站點設定立即還原為初始備份（保留 R2 媒體庫與縮圖）。",
+      "強制將演示站文章、評論、動態與站點設定立即還原為初始備份（保留 R2 媒體庫、縮圖與瀏覽統計數據）。",
     rollbackBtn: "立即強制回滾",
     rollingBack: "正在回滾...",
     confirmTitle: "確認強制回滾演示資料？",
@@ -65,7 +65,7 @@ export const DEMO_COPY: Record<SupportedLocale, DemoCopy> = {
     dismissBadge: "隐藏演示提示",
     settingsTitle: "演示模式",
     settingsDesc:
-      "强制将演示站文章、评论、动态和站点设置立即还原为初始备份（保留 R2 媒体库与缩略图）。",
+      "强制将演示站文章、评论、动态和站点设置立即还原为初始备份（保留 R2 媒体库、缩略图与浏览统计数据）。",
     rollbackBtn: "立即强制回滚",
     rollingBack: "正在回滚...",
     confirmTitle: "确认强制回滚演示数据？",
@@ -88,7 +88,7 @@ export const DEMO_COPY: Record<SupportedLocale, DemoCopy> = {
     dismissBadge: "デモ表示を閉じる",
     settingsTitle: "デモモード",
     settingsDesc:
-      "デモサイトの記事・コメント・モーメント・設定を今すぐ初期バックアップに復元します（R2 メディアとサムネイルは保持されます）。",
+      "デモサイトの記事・コメント・モーメント・設定を今すぐ初期バックアップに復元します（R2 メディア・サムネイル・アクセス統計は保持されます）。",
     rollbackBtn: "今すぐ強制ロールバック",
     rollingBack: "ロールバック中...",
     confirmTitle: "デモデータを強制ロールバックしますか？",
@@ -111,7 +111,7 @@ export const DEMO_COPY: Record<SupportedLocale, DemoCopy> = {
     dismissBadge: "Dismiss demo badge",
     settingsTitle: "Demo Mode",
     settingsDesc:
-      "Immediately restore all demo posts, comments, moments, and site settings to the baseline backup (preserving R2 media and thumbnails).",
+      "Immediately restore all demo posts, comments, moments, and site settings to the baseline backup (preserving R2 media, thumbnails, and visit analytics).",
     rollbackBtn: "Force Rollback",
     rollingBack: "Rolling back...",
     confirmTitle: "Force rollback demo data?",

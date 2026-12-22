@@ -3,6 +3,7 @@ import {
   buildMultiRowInsertStatements,
   executeBatchedStatements,
   type QueuedStatement,
+  type StoredSettingEntry,
 } from "./seed-cleanup.ts";
 import {
   buildDownloadRows,
@@ -23,28 +24,103 @@ import {
   DEFAULT_SHOWCASE_HOME_SETTINGS,
 } from "./seed-showcase-data.ts";
 
-function upsertSettingStmt(
+function maybeUpsertSettingStmt(
   db: RinD1Database,
   key: string,
   value: unknown,
   nowIso: string,
-  isPublic: 0 | 1 = 1,
-): QueuedStatement {
+  isPublic: 0 | 1,
+  existingSettings?: ReadonlyMap<string, StoredSettingEntry>,
+): QueuedStatement[] {
   const json = JSON.stringify(value);
-  return {
-    stmt: db
-      .prepare(
-        `INSERT INTO site_settings (key, value_json, is_public, updated_at)
-         VALUES (?, ?, ?, ?)
-         ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, is_public = excluded.is_public, updated_at = excluded.updated_at`,
-      )
-      .bind(key, json, isPublic, nowIso),
-    weightChars: key.length + json.length + 64,
-  };
+  const prev = existingSettings?.get(key);
+  if (prev && prev.valueJson === json && prev.isPublic === isPublic) {
+    return [];
+  }
+  return [
+    {
+      stmt: db
+        .prepare(
+          `INSERT INTO site_settings (key, value_json, is_public, updated_at)
+           VALUES (?, ?, ?, ?)
+           ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, is_public = excluded.is_public, updated_at = excluded.updated_at`,
+        )
+        .bind(key, json, isPublic, nowIso),
+      weightChars: key.length + json.length + 64,
+    },
+  ];
 }
 
 function delStmt(db: RinD1Database, table: string): QueuedStatement {
   return { stmt: db.prepare(`DELETE FROM ${table}`), weightChars: 32 };
+}
+
+function buildWelcomeEmbeds(
+  existingTables: ReadonlySet<string>,
+): Array<{ type: string; key: string }> {
+  const embeds: Array<{ type: string; key: string }> = [];
+  if (existingTables.has("download_resources")) {
+    embeds.push({ type: "download", key: "rin-starter-kit" });
+  }
+  if (
+    existingTables.has("polls") &&
+    existingTables.has("poll_options") &&
+    existingTables.has("poll_votes")
+  ) {
+    embeds.push({ type: "poll", key: "next-plugin-2026" });
+  }
+  return embeds;
+}
+
+export function buildWelcomeEmbedSyncStatements(
+  db: RinD1Database,
+  options: {
+    entryIdBySlug: ReadonlyMap<string, number>;
+    existingTables: ReadonlySet<string>;
+  },
+): QueuedStatement[] {
+  const { entryIdBySlug, existingTables } = options;
+  const welcomeId = entryIdBySlug.get("welcome-to-rin");
+  const welcomeEmbeds = buildWelcomeEmbeds(existingTables);
+  if (!welcomeId || welcomeEmbeds.length === 0) return [];
+
+  const queue: QueuedStatement[] = [];
+  if (existingTables.has("entry_embeds")) {
+    queue.push(delStmt(db, "entry_embeds"));
+    queue.push(
+      ...buildMultiRowInsertStatements(db, {
+        prefix: "INSERT INTO entry_embeds (entry_id, embed_type, embed_key)",
+        rowPlaceholder: "(?, ?, ?)",
+        rows: welcomeEmbeds.map((e) => [welcomeId, e.type, e.key]),
+      }),
+    );
+  }
+  for (const e of welcomeEmbeds) {
+    const marker = `[[${e.type}:${e.key}]]`;
+    const mdAppend = `\n\n${marker}\n`;
+    const htmlAppend = `\n<div class="rin-embed" data-rin-embed="${e.type}" data-rin-embed-key="${e.key}"></div>`;
+    queue.push({
+      stmt: db
+        .prepare(
+          "UPDATE entry_translations SET content_md = content_md || ?, rendered_html = rendered_html || ? WHERE entry_id = ? AND instr(content_md, ?) = 0",
+        )
+        .bind(mdAppend, htmlAppend, welcomeId, marker),
+      weightChars: mdAppend.length + htmlAppend.length + 128,
+    });
+  }
+  return queue;
+}
+
+export async function syncWelcomeEntryEmbeds(
+  db: RinD1Database,
+  options: {
+    entryIdBySlug: ReadonlyMap<string, number>;
+    existingTables: ReadonlySet<string>;
+  },
+): Promise<void> {
+  const queue = buildWelcomeEmbedSyncStatements(db, options);
+  if (queue.length === 0) return;
+  await executeBatchedStatements(db, queue);
 }
 
 export async function seedInstalledEcosystemPlugins(
@@ -53,20 +129,35 @@ export async function seedInstalledEcosystemPlugins(
     entryIdBySlug: ReadonlyMap<string, number>;
     nowIso: string;
     existingTables: ReadonlySet<string>;
+    existingSettings?: ReadonlyMap<string, StoredSettingEntry>;
+    scopes?: ReadonlySet<string>;
   },
 ): Promise<void> {
-  const { entryIdBySlug, nowIso, existingTables } = options;
+  const { entryIdBySlug, nowIso, existingTables, existingSettings, scopes } = options;
   if (existingTables.size === 0) return;
+
+  const shouldSeed = (scope: string) => !scopes || scopes.has("full") || scopes.has(scope);
 
   const parsedNow = Date.parse(nowIso);
   const nowMs = Number.isFinite(parsedNow) ? parsedNow : Date.now();
   const queue: QueuedStatement[] = [];
 
-  if (existingTables.has("entry_reactions") && existingTables.has("entry_reaction_votes")) {
+  if (
+    shouldSeed("reactions") &&
+    existingTables.has("entry_reactions") &&
+    existingTables.has("entry_reaction_votes")
+  ) {
     queue.push(
       delStmt(db, "entry_reaction_votes"),
       delStmt(db, "entry_reactions"),
-      upsertSettingStmt(db, "reactions.config", DEFAULT_REACTIONS_CONFIG, nowIso),
+      ...maybeUpsertSettingStmt(
+        db,
+        "reactions.config",
+        DEFAULT_REACTIONS_CONFIG,
+        nowIso,
+        1,
+        existingSettings,
+      ),
     );
     const reactionRows: Array<[number, string, number, string]> = [];
     const welcomeId = entryIdBySlug.get("welcome-to-rin");
@@ -99,6 +190,7 @@ export async function seedInstalledEcosystemPlugins(
   }
 
   if (
+    shouldSeed("mailbox") &&
     existingTables.has("plugin_mailbox_mailboxes") &&
     existingTables.has("plugin_mailbox_messages") &&
     existingTables.has("plugin_mailbox_attachments")
@@ -124,27 +216,66 @@ export async function seedInstalledEcosystemPlugins(
     );
   }
 
-  if (existingTables.has("shortlinks")) {
+  if (shouldSeed("shortlinks") && existingTables.has("shortlinks")) {
+    const shortlinkRows = buildShortlinkRows(nowMs, nowIso);
+    const shortlinkCodes = shortlinkRows.map((r) => r[0] as string);
+    if (shortlinkCodes.length > 0) {
+      const placeholders = shortlinkCodes.map(() => "?").join(", ");
+      queue.push({
+        stmt: db
+          .prepare(`DELETE FROM shortlinks WHERE code NOT IN (${placeholders})`)
+          .bind(...shortlinkCodes),
+        weightChars: 64 + shortlinkCodes.length * 16,
+      });
+    } else {
+      queue.push(delStmt(db, "shortlinks"));
+    }
     queue.push(
-      delStmt(db, "shortlinks"),
       ...buildMultiRowInsertStatements(db, {
         prefix:
           "INSERT INTO shortlinks (code, target_url, title, description, status_code, enabled, clicks, expires_at, last_clicked_at, created_at, updated_at)",
         rowPlaceholder: "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        rows: buildShortlinkRows(nowMs, nowIso),
+        suffix: `ON CONFLICT(code) DO UPDATE SET
+          target_url = excluded.target_url,
+          title = excluded.title,
+          description = excluded.description,
+          status_code = excluded.status_code,
+          enabled = excluded.enabled,
+          clicks = MAX(shortlinks.clicks, excluded.clicks),
+          expires_at = excluded.expires_at,
+          updated_at = excluded.updated_at`,
+        rows: shortlinkRows,
       }),
     );
   }
 
-  if (existingTables.has("friend_circle_sources") && existingTables.has("friend_circle_items")) {
+  if (
+    shouldSeed("friend-circle") &&
+    existingTables.has("friend_circle_sources") &&
+    existingTables.has("friend_circle_items")
+  ) {
     if (existingTables.has("friend_circle_channels")) {
       const v2 = buildFriendCircleV2Data(nowMs, nowIso);
       queue.push(
         delStmt(db, "friend_circle_items"),
         delStmt(db, "friend_circle_sources"),
         delStmt(db, "friend_circle_channels"),
-        upsertSettingStmt(db, "friend_circle.routes", v2.routesSetting, nowIso),
-        upsertSettingStmt(db, "friend_circle.showcase_channels", v2.showcaseSetting, nowIso),
+        ...maybeUpsertSettingStmt(
+          db,
+          "friend_circle.routes",
+          v2.routesSetting,
+          nowIso,
+          1,
+          existingSettings,
+        ),
+        ...maybeUpsertSettingStmt(
+          db,
+          "friend_circle.showcase_channels",
+          v2.showcaseSetting,
+          nowIso,
+          1,
+          existingSettings,
+        ),
         ...buildMultiRowInsertStatements(db, {
           prefix:
             "INSERT INTO friend_circle_channels (id, slug, route_path, title, layout, columns, card_template, mount_showcase_slot, show_in_nav, enabled, sort_order, created_at, updated_at)",
@@ -186,10 +317,17 @@ export async function seedInstalledEcosystemPlugins(
     }
   }
 
-  if (existingTables.has("media_shelf_items")) {
+  if (shouldSeed("media-shelf") && existingTables.has("media_shelf_items")) {
     queue.push(
       delStmt(db, "media_shelf_items"),
-      upsertSettingStmt(db, "mediaShelf.config", DEFAULT_MEDIA_SHELF_CONFIG, nowIso, 0),
+      ...maybeUpsertSettingStmt(
+        db,
+        "mediaShelf.config",
+        DEFAULT_MEDIA_SHELF_CONFIG,
+        nowIso,
+        0,
+        existingSettings,
+      ),
       ...buildMultiRowInsertStatements(db, {
         prefix:
           "INSERT INTO media_shelf_items (category, status, title, original_title, cover_url, external_url, source, source_id, progress, total_progress, rating, note, updated_at, created_at)",
@@ -199,7 +337,11 @@ export async function seedInstalledEcosystemPlugins(
     );
   }
 
-  if (existingTables.has("guestbook_messages") && existingTables.has("guestbook_settings")) {
+  if (
+    shouldSeed("guestbook") &&
+    existingTables.has("guestbook_messages") &&
+    existingTables.has("guestbook_settings")
+  ) {
     queue.push(
       delStmt(db, "guestbook_messages"),
       delStmt(db, "guestbook_settings"),
@@ -219,6 +361,7 @@ export async function seedInstalledEcosystemPlugins(
   }
 
   if (
+    shouldSeed("now") &&
     existingTables.has("now_profile") &&
     existingTables.has("now_snapshots") &&
     existingTables.has("uses_items")
@@ -258,9 +401,8 @@ export async function seedInstalledEcosystemPlugins(
     );
   }
 
-  const welcomeEmbeds: Array<{ type: string; key: string }> = [];
-
   if (
+    shouldSeed("polls") &&
     existingTables.has("polls") &&
     existingTables.has("poll_options") &&
     existingTables.has("poll_votes")
@@ -270,7 +412,14 @@ export async function seedInstalledEcosystemPlugins(
       delStmt(db, "poll_votes"),
       delStmt(db, "poll_options"),
       delStmt(db, "polls"),
-      upsertSettingStmt(db, "polls.settings", { showPublicPage: true }, nowIso),
+      ...maybeUpsertSettingStmt(
+        db,
+        "polls.settings",
+        { showPublicPage: true },
+        nowIso,
+        1,
+        existingSettings,
+      ),
       ...buildMultiRowInsertStatements(db, {
         prefix:
           "INSERT INTO polls (id, slug, question, entry_slug, allow_multiple, status, expires_at, total_votes, created_at, updated_at)",
@@ -283,57 +432,68 @@ export async function seedInstalledEcosystemPlugins(
         rows: options,
       }),
     );
-    welcomeEmbeds.push({ type: "poll", key: "next-plugin-2026" });
   }
 
-  if (existingTables.has("download_resources")) {
+  if (shouldSeed("downloads") && existingTables.has("download_resources")) {
+    const downloadRows = buildDownloadRows(nowMs, nowIso);
+    const downloadSlugs = downloadRows.map((r) => r[0] as string);
+    if (downloadSlugs.length > 0) {
+      const placeholders = downloadSlugs.map(() => "?").join(", ");
+      queue.push({
+        stmt: db
+          .prepare(`DELETE FROM download_resources WHERE slug NOT IN (${placeholders})`)
+          .bind(...downloadSlugs),
+        weightChars: 64 + downloadSlugs.length * 24,
+      });
+    } else {
+      queue.push(delStmt(db, "download_resources"));
+    }
     queue.push(
-      delStmt(db, "download_resources"),
-      upsertSettingStmt(db, "downloads.settings", { showPublicPage: true }, nowIso),
+      ...maybeUpsertSettingStmt(
+        db,
+        "downloads.settings",
+        { showPublicPage: true },
+        nowIso,
+        1,
+        existingSettings,
+      ),
       ...buildMultiRowInsertStatements(db, {
         prefix:
           "INSERT INTO download_resources (slug, entry_slug, title, version, file_size, license, extract_code, note, mirrors_json, download_count, status, sort_order, created_at, updated_at)",
         rowPlaceholder: "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?)",
-        rows: buildDownloadRows(nowMs, nowIso),
+        suffix: `ON CONFLICT(slug) DO UPDATE SET
+          entry_slug = excluded.entry_slug,
+          title = excluded.title,
+          version = excluded.version,
+          file_size = excluded.file_size,
+          license = excluded.license,
+          extract_code = excluded.extract_code,
+          note = excluded.note,
+          mirrors_json = excluded.mirrors_json,
+          download_count = MAX(download_resources.download_count, excluded.download_count),
+          status = excluded.status,
+          sort_order = excluded.sort_order,
+          updated_at = excluded.updated_at`,
+        rows: downloadRows,
       }),
     );
-    welcomeEmbeds.unshift({ type: "download", key: "rin-starter-kit" });
   }
 
-  const welcomeId = entryIdBySlug.get("welcome-to-rin");
-  if (welcomeEmbeds.length > 0 && welcomeId) {
-    const hasEntryEmbedsTable = existingTables.has("entry_embeds");
-    if (hasEntryEmbedsTable) {
-      queue.push(delStmt(db, "entry_embeds"));
-      queue.push(
-        ...buildMultiRowInsertStatements(db, {
-          prefix: "INSERT INTO entry_embeds (entry_id, embed_type, embed_key)",
-          rowPlaceholder: "(?, ?, ?)",
-          rows: welcomeEmbeds.map((e) => [welcomeId, e.type, e.key]),
-        }),
-      );
-    }
-    const mdAppend = welcomeEmbeds.map((e) => `\n\n[[${e.type}:${e.key}]]\n`).join("");
-    const htmlAppend = welcomeEmbeds
-      .map(
-        (e) =>
-          `\n<div class="rin-embed" data-rin-embed="${e.type}" data-rin-embed-key="${e.key}"></div>`,
-      )
-      .join("");
-    queue.push({
-      stmt: db
-        .prepare(
-          "UPDATE entry_translations SET content_md = content_md || ?, rendered_html = rendered_html || ? WHERE entry_id = ?",
-        )
-        .bind(mdAppend, htmlAppend, welcomeId),
-      weightChars: mdAppend.length + htmlAppend.length + 128,
-    });
+  if (shouldSeed("polls") || shouldSeed("downloads")) {
+    queue.push(...buildWelcomeEmbedSyncStatements(db, { entryIdBySlug, existingTables }));
   }
 
-  if (existingTables.has("showcase_products")) {
+  if (shouldSeed("showcase") && existingTables.has("showcase_products")) {
     queue.push(
       delStmt(db, "showcase_products"),
-      upsertSettingStmt(db, "showcase.home", DEFAULT_SHOWCASE_HOME_SETTINGS, nowIso),
+      ...maybeUpsertSettingStmt(
+        db,
+        "showcase.home",
+        DEFAULT_SHOWCASE_HOME_SETTINGS,
+        nowIso,
+        1,
+        existingSettings,
+      ),
       ...buildMultiRowInsertStatements(db, {
         prefix:
           "INSERT INTO showcase_products (slug, name, tagline, icon_url, version, category, tags_json, platforms_json, screenshots_json, features_json, body_md, body_html, status, include_in_feed, sort_order, created_at, updated_at)",

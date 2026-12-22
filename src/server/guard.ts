@@ -1,15 +1,49 @@
 import type { MiddlewareHandler } from "@openrin/contracts";
 import { type DemoRouteContext, resolveDemoRouteDb } from "./media-upload.ts";
-import { markDemoDirty } from "./seed.ts";
+import { type DemoDirtyScope, markDemoDirty } from "./seed.ts";
 
 const READ_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 const SETTINGS_WRITE_METHODS = new Set(["PATCH", "PUT", "POST"]);
 const MAX_SETTINGS_BODY_BYTES = 1024 * 1024; // 1 MiB
-const NON_DIRTY_MUTATION_RE =
-  /^(?:\/api)?\/v1\/(?:analytics\/visit(?:\/|$)|plugins\/demo-mode\/(?:seed|rollback)(?:\/|$))/;
 
+// Principle-based write guard: block only mutations with external network/SSRF,
+// paid AI, R2 binary, outbound messaging, credential/lockout, or plugin/schema
+// topology side effects. Sandboxed D1 ecosystem CRUD is allowed and rolled back
+// selectively by domain scope.
 const BLOCKED_DEMO_WRITE_RE =
-  /^(?:\/api)?\/v1\/(?:setup(?:\/|$)|auth\/profile(?:\/|$)|users(?:\/|$)|tokens(?:\/|$)|admin\/(?:plugins|modules|import|media|ai|db-migrator|notifications|oauth-oidc|users|mailbox|shortlinks|friend-circle|media-shelf|downloads|showcase|guestbook|now|polls|reactions|entry-notice)(?:\/|$))/;
+  /^(?:\/api)?\/v1\/(?:setup(?:\/|$)|auth\/profile(?:\/|$)|users(?:\/|$)|tokens(?:\/|$)|admin\/(?:plugins|modules|import|media|assets|ai|db-migrator|notifications|oauth-oidc|users|entries\/(?:translate-batch|[^/]+\/ai-summary)|friend-circle\/(?:sync-all|sources\/[^/]+\/sync)|media-shelf\/(?:sync-bangumi|config)|friends\/check-health)(?:\/|$))/;
+
+const NON_DIRTY_MUTATION_RE =
+  /^(?:\/api)?\/v1\/(?:analytics(?:\/|$)|admin\/analytics(?:\/|$)|plugins\/analytics-insights(?:\/|$)|auth\/(?:login|logout|refresh)(?:\/|$)|entries\/[^/]+\/unlock(?:\/|$)|admin\/entries\/embeds\/preview(?:\/|$)|admin\/(?:mirror|tasks|migrations)(?:\/|$)|downloads\/[^/]+\/hit(?:\/|$)|plugins\/demo-mode(?:\/|$))/;
+
+const SCOPE_RULES: ReadonlyArray<{ pattern: RegExp; scope: DemoDirtyScope }> = [
+  {
+    pattern: /^(?:\/api)?\/v1\/(?:admin\/entries|admin\/categories|admin\/tags|tags)(?:\/|$)/,
+    scope: "entries",
+  },
+  { pattern: /^(?:\/api)?\/v1\/(?:admin\/)?comments(?:\/|$)/, scope: "comments" },
+  { pattern: /^(?:\/api)?\/v1\/moments(?:\/|$)/, scope: "moments" },
+  { pattern: /^(?:\/api)?\/v1\/(?:admin\/)?friends(?:\/|$)/, scope: "friends" },
+  { pattern: /^(?:\/api)?\/v1\/admin\/(?:settings|entry-notice)(?:\/|$)/, scope: "settings" },
+  { pattern: /^(?:\/api)?\/v1\/admin\/mailbox(?:\/|$)/, scope: "mailbox" },
+  { pattern: /^(?:\/api)?\/v1\/admin\/shortlinks(?:\/|$)/, scope: "shortlinks" },
+  { pattern: /^(?:\/api)?\/v1\/admin\/friend-circle(?:\/|$)/, scope: "friend-circle" },
+  { pattern: /^(?:\/api)?\/v1\/admin\/media-shelf(?:\/|$)/, scope: "media-shelf" },
+  { pattern: /^(?:\/api)?\/v1\/(?:admin\/)?guestbook(?:\/|$)/, scope: "guestbook" },
+  { pattern: /^(?:\/api)?\/v1\/admin\/now(?:\/|$)/, scope: "now" },
+  { pattern: /^(?:\/api)?\/v1\/(?:admin\/)?polls(?:\/|$)/, scope: "polls" },
+  { pattern: /^(?:\/api)?\/v1\/admin\/downloads(?:\/|$)/, scope: "downloads" },
+  { pattern: /^(?:\/api)?\/v1\/(?:admin\/)?reactions(?:\/|$)/, scope: "reactions" },
+  { pattern: /^(?:\/api)?\/v1\/admin\/showcase(?:\/|$)/, scope: "showcase" },
+];
+
+export function classifyMutationScope(pathname: string): DemoDirtyScope | null {
+  if (NON_DIRTY_MUTATION_RE.test(pathname)) return null;
+  for (const rule of SCOPE_RULES) {
+    if (rule.pattern.test(pathname)) return rule.scope;
+  }
+  return "full";
+}
 
 const SETTINGS_WRITE_RE = /^(?:\/api)?\/v1\/admin\/settings$/;
 
@@ -245,14 +279,17 @@ export const demoApiMiddleware: MiddlewareHandler = async (c, next) => {
 
   await next();
 
-  if (!NON_DIRTY_MUTATION_RE.test(pathname) && (c.res?.status ?? 500) < 400) {
-    const env = (c.env ?? {}) as Record<string, unknown>;
-    const db = resolveDemoRouteDb(c as unknown as DemoRouteContext, env);
-    if (db) {
-      const coalesceKey = (env.DB as object | undefined) ?? (db as unknown as object);
-      await markDemoDirty(db, coalesceKey).catch((err) => {
-        console.warn("[demo-mode] Failed to mark demo dirty:", err);
-      });
+  if ((c.res?.status ?? 500) < 400) {
+    const scope = classifyMutationScope(pathname);
+    if (scope !== null) {
+      const env = (c.env ?? {}) as Record<string, unknown>;
+      const db = resolveDemoRouteDb(c as unknown as DemoRouteContext, env);
+      if (db) {
+        const coalesceKey = (env.DB as object | undefined) ?? (db as unknown as object);
+        await markDemoDirty(db, scope, coalesceKey).catch((err) => {
+          console.warn("[demo-mode] Failed to mark demo dirty:", err);
+        });
+      }
     }
   }
 };

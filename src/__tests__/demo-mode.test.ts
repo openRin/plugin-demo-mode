@@ -10,11 +10,13 @@ import {
   getDemoSeedArchive,
   loadDemoSeedData,
 } from "../server/data.ts";
-import { demoApiMiddleware } from "../server/guard.ts";
+import { classifyMutationScope, demoApiMiddleware } from "../server/guard.ts";
 import {
   clearDemoDirtyCache,
   computeSeedFingerprint,
   DEMO_DIRTY_KEY,
+  DEMO_DIRTY_SCOPES_KEY,
+  markDemoDirty,
   resetDemoDatabase,
   resetDemoIfDirty,
   seedDemoIfUninitialized,
@@ -833,22 +835,18 @@ describe("@openrin/plugin-demo-mode", () => {
     expect(oversizedStream.passed).toBe(false);
     expect((oversizedStream.res as Response).status).toBe(413);
 
-    // 6. Blocks /v1/admin/modules and external plugin admin write endpoints while keeping GET allowed
+    // 6. Blocks system topology / external-network / AI / R2 write endpoints while keeping GET allowed
     for (const blockedPluginUrl of [
       "https://demo.openrin.org/api/v1/admin/modules",
       "https://demo.openrin.org/api/v1/admin/modules/demo-mode",
-      "https://demo.openrin.org/api/v1/admin/mailbox/mailboxes",
-      "https://demo.openrin.org/api/v1/admin/shortlinks",
+      "https://demo.openrin.org/api/v1/admin/assets/upload",
+      "https://demo.openrin.org/api/v1/admin/entries/translate-batch",
+      "https://demo.openrin.org/api/v1/admin/entries/42/ai-summary",
       "https://demo.openrin.org/api/v1/admin/friend-circle/sync-all",
+      "https://demo.openrin.org/api/v1/admin/friend-circle/sources/7/sync",
       "https://demo.openrin.org/api/v1/admin/media-shelf/sync-bangumi",
       "https://demo.openrin.org/api/v1/admin/media-shelf/config",
-      "https://demo.openrin.org/api/v1/admin/downloads",
-      "https://demo.openrin.org/api/v1/admin/showcase/products",
-      "https://demo.openrin.org/api/v1/admin/guestbook/messages/1",
-      "https://demo.openrin.org/api/v1/admin/now/uses/1",
-      "https://demo.openrin.org/api/v1/admin/polls",
-      "https://demo.openrin.org/api/v1/admin/reactions",
-      "https://demo.openrin.org/api/v1/admin/entry-notice",
+      "https://demo.openrin.org/api/v1/admin/friends/check-health",
     ]) {
       const blocked = await runGuard(blockedPluginUrl, "POST");
       expect(blocked.passed, blockedPluginUrl).toBe(false);
@@ -865,18 +863,41 @@ describe("@openrin/plugin-demo-mode", () => {
     ) as { serverCapabilities?: { services?: string[] } };
     expect(manifest.serverCapabilities?.services).toContain("middleware");
 
-    // 6c. All mutating HTTP methods are blocked on polls/downloads item routes while GET stays allowed
-    for (const itemUrl of [
-      "https://demo.openrin.org/api/v1/admin/polls/1",
+    // 6c. Sandboxed D1 ecosystem plugin CRUD routes are now ALLOWED across mutating HTTP methods
+    for (const allowedPluginUrl of [
+      "https://demo.openrin.org/api/v1/admin/mailbox/mailboxes",
+      "https://demo.openrin.org/api/v1/admin/mailbox/messages/1",
+      "https://demo.openrin.org/api/v1/admin/shortlinks",
+      "https://demo.openrin.org/api/v1/admin/friend-circle/sources",
+      "https://demo.openrin.org/api/v1/admin/friend-circle/channels",
+      "https://demo.openrin.org/api/v1/admin/media-shelf/items",
+      "https://demo.openrin.org/api/v1/admin/downloads",
       "https://demo.openrin.org/api/v1/admin/downloads/1",
+      "https://demo.openrin.org/api/v1/admin/showcase/products",
+      "https://demo.openrin.org/api/v1/admin/guestbook/messages/1",
+      "https://demo.openrin.org/api/v1/admin/now/uses/1",
+      "https://demo.openrin.org/api/v1/admin/polls",
+      "https://demo.openrin.org/api/v1/admin/polls/1",
+      "https://demo.openrin.org/api/v1/admin/reactions",
+      "https://demo.openrin.org/api/v1/admin/entry-notice",
+      "https://demo.openrin.org/api/v1/admin/entries/embeds/preview",
     ]) {
       for (const method of ["POST", "PUT", "PATCH", "DELETE"]) {
-        const blocked = await runGuard(itemUrl, method);
-        expect(blocked.passed, `${method} ${itemUrl}`).toBe(false);
-        expect((blocked.res as Response).status, `${method} ${itemUrl}`).toBe(403);
+        const allowed = await runGuard(allowedPluginUrl, method);
+        expect(allowed.passed, `${method} ${allowedPluginUrl}`).toBe(true);
       }
-      const allowedGet = await runGuard(itemUrl, "GET");
-      expect(allowedGet.passed, `GET ${itemUrl}`).toBe(true);
+    }
+
+    // 6d. Encoded / traversal bypasses on new blocked routes still return 403
+    for (const bypassUrl of [
+      "https://demo.openrin.org/api/v1/admin/entries/42/%61i-summary",
+      "https://demo.openrin.org/api/v1/admin/friend-circle//sync-all",
+      "https://demo.openrin.org/api/v1/admin/friends/%2e%2e/friends/check-health",
+      "https://demo.openrin.org/api/v1/admin/media-shelf/sync-bangumi//",
+    ]) {
+      const blocked = await runGuard(bypassUrl, "POST");
+      expect(blocked.passed, bypassUrl).toBe(false);
+      expect((blocked.res as Response).status, bypassUrl).toBe(403);
     }
 
     // Legitimate non-blocked sibling prefix (media-library vs media) and demo rollback remain allowed
@@ -1595,19 +1616,271 @@ CREATE TABLE showcase_products (id INTEGER PRIMARY KEY AUTOINCREMENT, slug TEXT 
     expect(commentRes2.status).toBe(201);
     expect(writeSqls).toHaveLength(0);
 
-    // 6. resetDemoIfDirty now resets and clears dirty marker
+    // 6. resetDemoIfDirty now selectively resets only comments and clears dirty markers
     const dirtyRes = await resetDemoIfDirty(trackingDb, {});
     expect(dirtyRes.reset).toBe(true);
+    expect(dirtyRes.mode).toBe("selective");
+    expect(dirtyRes.scopes).toEqual(["comments"]);
     expect(
       sqlite
-        .query("SELECT value_json FROM plugin_kv WHERE plugin_id = 'demo-mode' AND key = ?")
-        .get(DEMO_DIRTY_KEY),
-    ).toBeNull();
+        .query("SELECT value_json FROM plugin_kv WHERE plugin_id = 'demo-mode' AND key IN (?, ?)")
+        .all(DEMO_DIRTY_KEY, DEMO_DIRTY_SCOPES_KEY),
+    ).toHaveLength(0);
 
     // 7. Subsequent idle check skips with 0 writes again
     writeSqls.length = 0;
     const afterCleanRes = await resetDemoIfDirty(trackingDb, {});
     expect(afterCleanRes).toEqual({ reset: false, skipped: true });
     expect(writeSqls).toHaveLength(1);
+  });
+
+  test("classifyMutationScope skips non-dirty telemetry/auth/read-only endpoints and routes domain writes accurately", async () => {
+    for (const nonDirty of [
+      "/api/v1/analytics/visit",
+      "/api/v1/admin/analytics/recalculate",
+      "/api/v1/plugins/analytics-insights/compact",
+      "/api/v1/auth/login",
+      "/api/v1/auth/logout",
+      "/api/v1/auth/refresh",
+      "/api/v1/entries/hello-world/unlock",
+      "/api/v1/admin/entries/embeds/preview",
+      "/api/v1/admin/mirror/sync",
+      "/api/v1/admin/tasks/123/cancel",
+      "/api/v1/admin/migrations/apply",
+      "/api/v1/downloads/1/hit",
+      "/api/v1/plugins/demo-mode/rollback",
+    ]) {
+      expect(classifyMutationScope(nonDirty), nonDirty).toBeNull();
+    }
+
+    expect(classifyMutationScope("/api/v1/admin/entries/1")).toBe("entries");
+    expect(classifyMutationScope("/api/v1/admin/categories")).toBe("entries");
+    expect(classifyMutationScope("/api/v1/comments")).toBe("comments");
+    expect(classifyMutationScope("/api/v1/moments")).toBe("moments");
+    expect(classifyMutationScope("/api/v1/friends/apply")).toBe("friends");
+    expect(classifyMutationScope("/api/v1/admin/settings")).toBe("settings");
+    expect(classifyMutationScope("/api/v1/admin/entry-notice")).toBe("settings");
+    expect(classifyMutationScope("/api/v1/admin/mailbox/messages/1")).toBe("mailbox");
+    expect(classifyMutationScope("/api/v1/admin/shortlinks")).toBe("shortlinks");
+    expect(classifyMutationScope("/api/v1/admin/friend-circle/sources")).toBe("friend-circle");
+    expect(classifyMutationScope("/api/v1/admin/media-shelf/items")).toBe("media-shelf");
+    expect(classifyMutationScope("/api/v1/guestbook/messages")).toBe("guestbook");
+    expect(classifyMutationScope("/api/v1/admin/now/uses/1")).toBe("now");
+    expect(classifyMutationScope("/api/v1/polls/1/vote")).toBe("polls");
+    expect(classifyMutationScope("/api/v1/admin/downloads/1")).toBe("downloads");
+    expect(classifyMutationScope("/api/v1/reactions/toggle")).toBe("reactions");
+    expect(classifyMutationScope("/api/v1/admin/showcase/products")).toBe("showcase");
+    expect(classifyMutationScope("/api/v1/some-future-plugin")).toBe("full");
+
+    // Middleware performs 0 D1 writes for non-dirty endpoints
+    const sqlite = new Database(":memory:");
+    sqlite.exec(SCHEMA_SQL);
+    const backing = createMockD1(sqlite);
+    const { Router } = await import("@openrin/contracts");
+    const app = new Router();
+    app.use("*", demoApiMiddleware);
+    app.post("/api/v1/auth/login", (c) => c.json({ ok: true }));
+    app.post("/api/v1/admin/entries/embeds/preview", (c) => c.json({ html: "" }));
+    app.post("/api/v1/admin/mirror/sync", (c) => c.json({ ok: true }));
+    app.post("/api/v1/downloads/1/hit", (c) => c.json({ ok: true }));
+
+    backing.resetMetrics();
+    for (const p of [
+      "/api/v1/auth/login",
+      "/api/v1/admin/entries/embeds/preview",
+      "/api/v1/admin/mirror/sync",
+      "/api/v1/downloads/1/hit",
+    ]) {
+      const r = await app.request(p, { method: "POST" }, { DB: backing });
+      expect(r.status).toBe(200);
+    }
+    expect(backing.statements).toHaveLength(0);
+  });
+
+  test("selective rollback isolates dirty scopes and preserves analytics, entry IDs, counters, sessions, and auth secret", async () => {
+    const sqlite = new Database(":memory:");
+    sqlite.exec(SCHEMA_SQL);
+    sqlite.exec(`
+CREATE TABLE analytics_events (id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER NOT NULL, metric INTEGER NOT NULL, path TEXT NOT NULL, region TEXT NOT NULL, ip TEXT NOT NULL, referer TEXT NOT NULL DEFAULT '');
+CREATE TABLE analytics_dict (id INTEGER PRIMARY KEY AUTOINCREMENT, dim INTEGER NOT NULL, val TEXT NOT NULL, UNIQUE(dim, val));
+CREATE TABLE analytics_rollups (tier INTEGER NOT NULL, bucket_ts INTEGER NOT NULL, visits INTEGER NOT NULL DEFAULT 0, comments INTEGER NOT NULL DEFAULT 0, payload BLOB NOT NULL, PRIMARY KEY (tier, bucket_ts)) WITHOUT ROWID;
+CREATE TABLE plugin_mailbox_mailboxes (id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, address TEXT NOT NULL UNIQUE, label TEXT DEFAULT '' NOT NULL, icon TEXT DEFAULT '' NOT NULL, color TEXT DEFAULT '' NOT NULL, enabled INTEGER DEFAULT 1 NOT NULL, created_at TEXT DEFAULT '' NOT NULL, updated_at TEXT DEFAULT '' NOT NULL);
+CREATE TABLE plugin_mailbox_messages (id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, mailbox_id INTEGER NOT NULL, message_id TEXT DEFAULT '' NOT NULL, from_address TEXT NOT NULL, from_name TEXT DEFAULT '' NOT NULL, to_address TEXT NOT NULL, cc_json TEXT DEFAULT '[]' NOT NULL, reply_to TEXT DEFAULT '' NOT NULL, subject TEXT DEFAULT '' NOT NULL, snippet TEXT DEFAULT '' NOT NULL, text_body TEXT DEFAULT '' NOT NULL, html_body TEXT DEFAULT '' NOT NULL, headers_json TEXT DEFAULT '{}' NOT NULL, attachments_json TEXT DEFAULT '[]' NOT NULL, raw_size INTEGER DEFAULT 0 NOT NULL, is_read INTEGER DEFAULT 0 NOT NULL, received_at TEXT DEFAULT '' NOT NULL);
+CREATE TABLE plugin_mailbox_attachments (id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, message_id INTEGER NOT NULL, filename TEXT NOT NULL, content_type TEXT NOT NULL, content_id TEXT DEFAULT '' NOT NULL, disposition TEXT DEFAULT 'attachment' NOT NULL, size INTEGER DEFAULT 0 NOT NULL, storage_key TEXT DEFAULT '' NOT NULL, content_base64 TEXT DEFAULT '' NOT NULL, created_at TEXT DEFAULT '' NOT NULL);
+CREATE TABLE shortlinks (id INTEGER PRIMARY KEY AUTOINCREMENT, code TEXT NOT NULL UNIQUE, target_url TEXT NOT NULL, title TEXT NOT NULL DEFAULT '', description TEXT NOT NULL DEFAULT '', status_code INTEGER NOT NULL DEFAULT 302, enabled INTEGER NOT NULL DEFAULT 1, clicks INTEGER NOT NULL DEFAULT 0, expires_at TEXT, last_clicked_at TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+CREATE TABLE download_resources (id INTEGER PRIMARY KEY AUTOINCREMENT, slug TEXT NOT NULL UNIQUE, entry_slug TEXT, title TEXT NOT NULL, version TEXT, file_size TEXT, license TEXT, extract_code TEXT, note TEXT, mirrors_json TEXT NOT NULL DEFAULT '[]', download_count INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'active', sort_order INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+CREATE TABLE polls (id INTEGER PRIMARY KEY AUTOINCREMENT, slug TEXT NOT NULL UNIQUE, question TEXT NOT NULL, entry_slug TEXT, allow_multiple INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'active', expires_at TEXT, total_votes INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+CREATE TABLE poll_options (id INTEGER PRIMARY KEY AUTOINCREMENT, poll_id INTEGER NOT NULL, label TEXT NOT NULL, sort_order INTEGER NOT NULL DEFAULT 0, vote_count INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE poll_votes (id INTEGER PRIMARY KEY AUTOINCREMENT, poll_id INTEGER NOT NULL, option_id INTEGER NOT NULL, voter_hash TEXT NOT NULL, created_at TEXT NOT NULL);
+CREATE TABLE entry_embeds (entry_id INTEGER NOT NULL, embed_type TEXT NOT NULL, embed_key TEXT NOT NULL, PRIMARY KEY (entry_id, embed_type, embed_key));
+    `);
+    const db = createMockD1(sqlite);
+
+    await resetDemoDatabase(db, {});
+    const origWelcome = sqlite
+      .query("SELECT id FROM entries WHERE slug = 'welcome-to-rin'")
+      .get() as { id: number };
+    const origSecret = JSON.parse(
+      (
+        sqlite
+          .query("SELECT value_json FROM site_settings WHERE key = 'auth.signing_secret'")
+          .get() as { value_json: string }
+      ).value_json,
+    ) as string;
+
+    // Seed live analytics, sessions, elevated PV/HLL, shortlink clicks, download counts
+    sqlite.exec(`
+      INSERT INTO analytics_buckets DEFAULT VALUES;
+      INSERT INTO analytics_events (ts, metric, path, region, ip) VALUES (1700000000, 1, '/', 'US', '1.1.1.1');
+      INSERT INTO analytics_dict (dim, val) VALUES (1, '/');
+      INSERT INTO analytics_rollups (tier, bucket_ts, visits, comments, payload) VALUES (1, 1700000000, 42, 3, X'01');
+      INSERT INTO sessions (id) VALUES ('sess-keep-1');
+      UPDATE entry_stats SET pv = 98765, hll_data = 'hll-preserved' WHERE entry_id = ${origWelcome.id};
+      UPDATE shortlinks SET clicks = 5555, last_clicked_at = '2026-12-22T12:00:00Z' WHERE code = 'docs';
+      UPDATE download_resources SET download_count = 7777 WHERE slug = 'rin-starter-kit';
+    `);
+
+    // 1. Mailbox-only dirty rollback: 0 writes to entries/settings/cache.epoch
+    clearDemoDirtyCache(db);
+    await markDemoDirty(db, "mailbox");
+    sqlite.exec("UPDATE plugin_mailbox_messages SET is_read = 1");
+    db.resetMetrics();
+    const mbRes = await resetDemoIfDirty(db, {});
+    expect(mbRes).toEqual({ reset: true, mode: "selective", scopes: ["mailbox"] });
+    const mbSqls = db.statements.map((s) => s.sql);
+    expect(
+      mbSqls.some((s) =>
+        /INSERT.*entries|DELETE FROM entries|UPDATE site_settings|INSERT INTO site_settings/i.test(
+          s,
+        ),
+      ),
+    ).toBe(false);
+    expect(
+      (
+        sqlite
+          .query("SELECT COUNT(*) AS c FROM plugin_mailbox_messages WHERE is_read = 0")
+          .get() as { c: number }
+      ).c,
+    ).toBeGreaterThan(0);
+
+    // 2. Comments-only dirty rollback touches only comments (+ cache.epoch + dirty clear), <= 8 subrequests
+    // (1 read + 1 user/entries read + 1 DELETE + 4 BFS comment depth batches + 1 tail batch)
+    clearDemoDirtyCache(db);
+    await markDemoDirty(db, "comments");
+    sqlite.exec("DELETE FROM comments");
+    db.resetMetrics();
+    const cmRes = await resetDemoIfDirty(db, {});
+    expect(cmRes.reset).toBe(true);
+    expect(cmRes.mode).toBe("selective");
+    expect(cmRes.scopes).toEqual(["comments"]);
+    expect(db.subrequests).toBeLessThanOrEqual(8);
+    expect(
+      db.statements.some((s) =>
+        /DELETE FROM (entries|entry_translations|entries_fts|moments|media_assets)/i.test(s.sql),
+      ),
+    ).toBe(false);
+    expect((sqlite.query("SELECT COUNT(*) AS c FROM comments").get() as { c: number }).c).toBe(18);
+
+    // 3. Settings-only dirty rollback diffs ONLY changed keys (skips theme.active / i18n.config / modules.states)
+    clearDemoDirtyCache(db);
+    await markDemoDirty(db, "settings");
+    sqlite.exec("UPDATE site_settings SET value_json = '\"Tampered\"' WHERE key = 'site.name'");
+    db.resetMetrics();
+    const setRes = await resetDemoIfDirty(db, {});
+    expect(setRes.reset).toBe(true);
+    expect(setRes.mode).toBe("selective");
+    expect(setRes.scopes).toEqual(["settings"]);
+    const settingsWrite = db.statements.find((s) => /INSERT INTO site_settings/i.test(s.sql));
+    expect(settingsWrite).toBeDefined();
+    // Only 2 rows written: site.name + cache.epoch (4 binds each = 8 binds)
+    expect(settingsWrite!.bindCount).toBe(8);
+    expect(
+      JSON.parse(
+        (
+          sqlite.query("SELECT value_json FROM site_settings WHERE key = 'site.name'").get() as {
+            value_json: string;
+          }
+        ).value_json,
+      ),
+    ).toBe("Rin Demo");
+
+    // 4. Entries-only dirty rollback preserves entry IDs, entry_stats, removes extra post, restores embeds idempotently
+    clearDemoDirtyCache(db);
+    await markDemoDirty(db, "entries");
+    sqlite.exec(
+      "INSERT INTO entries (slug, type, status, author_id, created_at, updated_at) VALUES ('visitor-spam', 'post', 'published', 1, '', '')",
+    );
+    db.resetMetrics();
+    const entRes = await resetDemoIfDirty(db, {});
+    expect(entRes.reset).toBe(true);
+    expect(entRes.mode).toBe("selective");
+    expect(entRes.scopes).toEqual(["entries"]);
+    expect(
+      (
+        sqlite.query("SELECT COUNT(*) AS c FROM entries WHERE slug = 'visitor-spam'").get() as {
+          c: number;
+        }
+      ).c,
+    ).toBe(0);
+    const welcomeAfterEntries = sqlite
+      .query("SELECT id FROM entries WHERE slug = 'welcome-to-rin'")
+      .get() as { id: number };
+    expect(welcomeAfterEntries.id).toBe(origWelcome.id);
+    const statsAfterEntries = sqlite
+      .query("SELECT pv, hll_data FROM entry_stats WHERE entry_id = ?")
+      .get(origWelcome.id) as { pv: number; hll_data: string };
+    expect(statsAfterEntries).toEqual({ pv: 98765, hll_data: "hll-preserved" });
+    const welcomeMd = (
+      sqlite
+        .query("SELECT content_md FROM entry_translations WHERE entry_id = ? AND locale = 'zh-CN'")
+        .get(origWelcome.id) as { content_md: string }
+    ).content_md;
+    expect(welcomeMd.split("[[download:rin-starter-kit]]").length - 1).toBe(1);
+    expect(welcomeMd.split("[[poll:next-plugin-2026]]").length - 1).toBe(1);
+
+    // 5. Full rollback preserves all analytics tables, sessions, signing secret, entry IDs, PV/HLL, shortlink clicks & download counts
+    await resetDemoDatabase(db, {});
+    expect(
+      (sqlite.query("SELECT COUNT(*) AS c FROM analytics_buckets").get() as { c: number }).c,
+    ).toBe(1);
+    expect(
+      (sqlite.query("SELECT COUNT(*) AS c FROM analytics_events").get() as { c: number }).c,
+    ).toBe(1);
+    expect(
+      (sqlite.query("SELECT COUNT(*) AS c FROM analytics_dict").get() as { c: number }).c,
+    ).toBe(1);
+    expect(
+      (sqlite.query("SELECT COUNT(*) AS c FROM analytics_rollups").get() as { c: number }).c,
+    ).toBe(1);
+    expect(
+      (
+        sqlite.query("SELECT COUNT(*) AS c FROM sessions WHERE id = 'sess-keep-1'").get() as {
+          c: number;
+        }
+      ).c,
+    ).toBe(1);
+    const secretAfterFull = JSON.parse(
+      (
+        sqlite
+          .query("SELECT value_json FROM site_settings WHERE key = 'auth.signing_secret'")
+          .get() as { value_json: string }
+      ).value_json,
+    ) as string;
+    expect(secretAfterFull).toBe(origSecret);
+    expect(
+      (sqlite.query("SELECT id FROM entries WHERE slug = 'welcome-to-rin'").get() as { id: number })
+        .id,
+    ).toBe(origWelcome.id);
+    expect(
+      sqlite.query("SELECT pv, hll_data FROM entry_stats WHERE entry_id = ?").get(origWelcome.id),
+    ).toEqual({ pv: 98765, hll_data: "hll-preserved" });
+    expect(
+      sqlite.query("SELECT clicks, last_clicked_at FROM shortlinks WHERE code = 'docs'").get(),
+    ).toEqual({ clicks: 5555, last_clicked_at: "2026-12-22T12:00:00Z" });
+    expect(
+      sqlite
+        .query("SELECT download_count FROM download_resources WHERE slug = 'rin-starter-kit'")
+        .get(),
+    ).toEqual({ download_count: 7777 });
   });
 });
