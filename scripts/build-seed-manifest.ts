@@ -251,6 +251,7 @@ export async function buildSeedManifest(
       if (ext === ".md") {
         const { body } = parseFrontmatter(raw);
         const res = await renderMarkdownWithHooks(body, {
+          allowStyleBlocks: true,
           renderMath: katex
             ? async (expr, displayMode) =>
                 katex.renderToString(expr, {

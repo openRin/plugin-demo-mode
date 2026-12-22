@@ -179,6 +179,136 @@ A quick sanity check on the edge cases:
 
 Every output preserves strict lexicographical order and never terminates in `'0'`.
 
+Click `+ Insert` between any two cards—or stress-insert 5 times in the first gap—and watch **only the new row receive a key while every sibling's `sort_key` stays untouched**:
+
+```html live title="Interactive Fractional Indexing: Base-62 midpoint keys with zero sibling rewrites" height="320"
+<style>
+  .fi { border: 1px solid var(--rin-border, #e4e4e7); border-radius: 10px; background: var(--rin-surface, #fff); padding: 14px; display: flex; flex-direction: column; gap: 10px; font-size: 13px; }
+  .fi-head { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; }
+  .fi-stats { font-family: var(--rin-font-mono); font-size: 11.5px; color: var(--rin-text-muted, #65656e); }
+  .fi-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+  .fi-btn { font: inherit; font-size: 11.5px; padding: 5px 9px; border: 1px solid var(--rin-border, #e4e4e7); border-radius: 6px; background: transparent; color: var(--rin-text, #18181b); cursor: pointer; }
+  .fi-btn:hover { background: var(--rin-surface-muted, #f4f4f5); }
+  .fi-list { display: flex; flex-direction: column; }
+  .fi-slot { display: flex; justify-content: center; padding: 2px 0; }
+  .fi-ins { font: inherit; font-size: 11px; color: var(--rin-text-muted, #65656e); background: transparent; border: 1px dashed var(--rin-border, #e4e4e7); border-radius: 999px; padding: 1px 10px; cursor: pointer; opacity: 0.72; transition: opacity 100ms, border-color 100ms, color 100ms; }
+  .fi-ins:hover { opacity: 1; color: var(--rin-text, #18181b); border-color: var(--rin-accent, #18181b); }
+  .fi-item { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 7px 10px; border: 1px solid var(--rin-border, #e4e4e7); border-radius: 7px; }
+  .fi-item.fresh { border-color: var(--rin-accent, #18181b); }
+  .fi-title { font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .fi-key { font-family: var(--rin-font-mono); font-size: 12px; padding: 2px 7px; border-radius: 5px; border: 1px solid var(--rin-border, #e4e4e7); flex-shrink: 0; }
+  .fi-note { font-size: 11.5px; color: var(--rin-text-muted, #65656e); border-top: 1px solid var(--rin-border, #e4e4e7); padding-top: 8px; }
+</style>
+<div class="fi">
+  <div class="fi-head">
+    <span class="fi-stats" id="fi-stats">3 items · siblings mutated: 0</span>
+    <div class="fi-actions">
+      <button type="button" class="fi-btn" id="fi-stress">Insert 5× in first gap</button>
+      <button type="button" class="fi-btn" id="fi-reset">Reset</button>
+    </div>
+  </div>
+  <div class="fi-list" id="fi-list"></div>
+  <div class="fi-note" id="fi-note">Tip: click any dashed button between cards to insert a new row.</div>
+</div>
+<script>
+  const DIGITS = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+  const BASE = DIGITS.length;
+  const ZERO = DIGITS[0];
+
+  function midpoint(a, b) {
+    let i = 0;
+    while (true) {
+      const da = i < a.length ? DIGITS.indexOf(a[i]) : 0;
+      const db = b !== null && i < b.length ? DIGITS.indexOf(b[i]) : BASE;
+      if (da + 1 < db) {
+        const mid = Math.round((da + db) / 2);
+        return a.slice(0, i).padEnd(i, ZERO) + DIGITS[mid];
+      }
+      if (da + 1 === db) {
+        const prefix = a.slice(0, i).padEnd(i, ZERO) + DIGITS[da];
+        const restA = i + 1 < a.length ? a.slice(i + 1) : "";
+        return prefix + midpoint(restA, null);
+      }
+      i++;
+    }
+  }
+
+  let seq = 4;
+  let lastId = null;
+  let items = [
+    { id: 1, title: "Design review", key: "V" },
+    { id: 2, title: "Data structure spec", key: "l" },
+    { id: 3, title: "Launch checklist", key: "t" },
+  ];
+
+  const elList = document.getElementById("fi-list");
+  const elStats = document.getElementById("fi-stats");
+  const elNote = document.getElementById("fi-note");
+
+  function insertBetween(idx) {
+    const prev = idx > 0 ? items[idx - 1].key : null;
+    const next = idx < items.length ? items[idx].key : null;
+    const key = midpoint(prev ?? "", next);
+    const id = seq++;
+    items.splice(idx, 0, { id, title: `Task #${id}`, key });
+    lastId = id;
+    elNote.textContent = `generateKeyBetween(${prev === null ? "null" : '"' + prev + '"'}, ${next === null ? "null" : '"' + next + '"'}) → "${key}" (length ${key.length}, ${items.length - 1} siblings untouched)`;
+    render();
+  }
+
+  function render() {
+    elList.innerHTML = "";
+    const addSlot = (idx) => {
+      const s = document.createElement("div");
+      s.className = "fi-slot";
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "fi-ins";
+      b.textContent = "+ Insert";
+      b.addEventListener("click", () => insertBetween(idx));
+      s.appendChild(b);
+      elList.appendChild(s);
+    };
+
+    addSlot(0);
+    items.forEach((it, idx) => {
+      const row = document.createElement("div");
+      row.className = "fi-item" + (it.id === lastId ? " fresh" : "");
+      const t = document.createElement("span");
+      t.className = "fi-title";
+      t.textContent = it.title;
+      const k = document.createElement("code");
+      k.className = "fi-key";
+      k.textContent = it.key;
+      row.append(t, k);
+      elList.appendChild(row);
+      addSlot(idx + 1);
+    });
+
+    const maxLen = Math.max(...items.map((x) => x.key.length));
+    elStats.textContent = `${items.length} items · max key length: ${maxLen} · siblings mutated: 0`;
+    window.rin?.resize();
+  }
+
+  document.getElementById("fi-stress").addEventListener("click", () => {
+    for (let i = 0; i < 5; i++) insertBetween(1);
+  });
+  document.getElementById("fi-reset").addEventListener("click", () => {
+    seq = 4;
+    lastId = null;
+    items = [
+      { id: 1, title: "Design review", key: "V" },
+      { id: 2, title: "Data structure spec", key: "l" },
+      { id: 3, title: "Launch checklist", key: "t" },
+    ];
+    elNote.textContent = "Tip: click any dashed button between cards to insert a new row.";
+    render();
+  });
+
+  render();
+</script>
+```
+
 ### Why Production Libraries Add an Integer Prefix
 
 The pure-fraction implementation above handles arbitrary mid-list insertions cleanly, but it has one quirk when you repeatedly append to the **end** of a list (`generateKeyBetween(lastKey, null)`):

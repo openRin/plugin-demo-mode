@@ -58,6 +58,231 @@ Myers 把连续斜走叫 **Snake（蛇行）**。真实改动里大部分行不�
 
 10,000 行只改 20 行（`D = 20`）时，`O(NM)` 要扫 1 亿格；Myers 的 `V` 数组长 `2(N + M) + 1`，几十万次读写一两毫秒跑完，只有两文件完全无关时才退化到 `O(NM)`。
 
+拖动下面滑块步进 `d = 0..D`，可以直接看到每一轮 `V[k]` 轮廓如何在编辑图里推进、沿着对角线 Snake 免费滑行，并最终找出最短编辑路径：
+
+```html live title="交互式 Myers Diff 编辑图：按步数 d 展开搜索前沿与最短路径" height="410"
+<style>
+  .md { border: 1px solid var(--rin-border, #e4e4e7); border-radius: 10px; background: var(--rin-surface, #fff); padding: 14px; display: flex; flex-direction: column; gap: 12px; font-size: 13px; }
+  .md-top { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .md-field { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--rin-text-muted, #65656e); flex: 1 1 120px; }
+  .md-field input { flex: 1; min-width: 72px; font-family: var(--rin-font-mono); font-size: 12px; padding: 5px 8px; border: 1px solid var(--rin-border, #e4e4e7); border-radius: 6px; background: transparent; color: var(--rin-text, #18181b); }
+  .md-presets { display: flex; flex-wrap: wrap; gap: 6px; }
+  .md-btn { font: inherit; font-size: 11.5px; padding: 4px 8px; border: 1px solid var(--rin-border, #e4e4e7); border-radius: 6px; background: transparent; color: var(--rin-text, #18181b); cursor: pointer; }
+  .md-btn:hover { background: var(--rin-surface-muted, #f4f4f5); }
+  .md-slider-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .md-slider-row input[type="range"] { flex: 1; min-width: 140px; accent-color: var(--rin-accent, #18181b); }
+  .md-badge { font-family: var(--rin-font-mono); font-size: 11.5px; padding: 3px 8px; border-radius: 6px; border: 1px solid var(--rin-border, #e4e4e7); white-space: nowrap; }
+  .md-canvas { display: flex; justify-content: center; overflow-x: auto; padding: 4px 0; }
+  .md-canvas svg { max-width: 100%; height: auto; display: block; }
+  .md-diff { display: flex; flex-wrap: wrap; gap: 4px; font-family: var(--rin-font-mono); font-size: 12px; padding-top: 8px; border-top: 1px solid var(--rin-border, #e4e4e7); align-items: center; }
+  .md-op { padding: 2px 6px; border-radius: 4px; border: 1px solid var(--rin-border, #e4e4e7); }
+  .md-op-del { background: rgba(220, 38, 38, 0.12); text-decoration: line-through; }
+  .md-op-ins { background: rgba(22, 163, 74, 0.14); }
+  .md-meta { font-size: 11.5px; color: var(--rin-text-muted, #65656e); font-family: var(--rin-font-mono); }
+</style>
+<div class="md">
+  <div class="md-top">
+    <label class="md-field">A <input id="md-a" value="ABCABBA" maxlength="10"></label>
+    <label class="md-field">B <input id="md-b" value="CBABAC" maxlength="10"></label>
+    <div class="md-presets">
+      <button type="button" class="md-btn" data-a="ABCABBA" data-b="CBABAC">论文示例</button>
+      <button type="button" class="md-btn" data-a="KITTEN" data-b="SITTING">kitten</button>
+      <button type="button" class="md-btn" data-a="ABCDEF" data-b="ABXEFY">小改动</button>
+    </div>
+  </div>
+  <div class="md-slider-row">
+    <span class="md-meta">步数 d</span>
+    <input id="md-step" type="range" min="0" max="5" value="5">
+    <span class="md-badge" id="md-info">d = 5 / 5</span>
+  </div>
+  <div class="md-canvas" id="md-svg-wrap"></div>
+  <div class="md-diff" id="md-diff"></div>
+</div>
+<script>
+  const elA = document.getElementById("md-a");
+  const elB = document.getElementById("md-b");
+  const elStep = document.getElementById("md-step");
+  const elInfo = document.getElementById("md-info");
+  const elWrap = document.getElementById("md-svg-wrap");
+  const elDiff = document.getElementById("md-diff");
+
+  function computeMyers(a, b) {
+    const n = a.length, m = b.length, max = n + m;
+    const off = max, v = new Int32Array(2 * max + 1);
+    const traces = [];
+    const steps = [];
+    let foundD = 0;
+
+    for (let d = 0; d <= max; d++) {
+      traces.push(v.slice());
+      const segs = [];
+      for (let k = -d; k <= d; k += 2) {
+        let sx, sy;
+        if (d === 0) {
+          sx = 0; sy = 0;
+        } else if (k === -d || (k !== d && v[k - 1 + off] < v[k + 1 + off])) {
+          sx = v[k + 1 + off]; sy = sx - k - 1;
+          segs.push({ x1: sx, y1: sy, x2: sx, y2: sy + 1, kind: "edit" });
+          sy += 1;
+        } else {
+          sx = v[k - 1 + off]; sy = sx - (k - 1);
+          segs.push({ x1: sx, y1: sy, x2: sx + 1, y2: sy, kind: "edit" });
+          sx += 1;
+        }
+        let ex = sx, ey = sy;
+        while (ex < n && ey < m && a[ex] === b[ey]) { ex++; ey++; }
+        if (ex > sx) segs.push({ x1: sx, y1: sy, x2: ex, y2: ey, kind: "snake" });
+        v[k + off] = ex;
+        if (ex >= n && ey >= m) {
+          steps.push({ d, segs, endpoint: [ex, ey] });
+          foundD = d;
+          return { n, m, maxD: foundD, steps, path: backtrack(a, b, traces, off) };
+        }
+      }
+      steps.push({ d, segs, endpoint: null });
+    }
+    return { n, m, maxD: 0, steps, path: [] };
+  }
+
+  function backtrack(a, b, traces, off) {
+    const ops = [], pts = [[a.length, b.length]];
+    let x = a.length, y = b.length;
+    for (let d = traces.length - 1; d >= 0; d--) {
+      const vp = traces[d], k = x - y;
+      if (d === 0) {
+        while (x > 0 && y > 0) { ops.push({ type: "eq", ch: a[--x] }); y--; pts.push([x, y]); }
+        break;
+      }
+      const pk = k === -d || (k !== d && vp[k - 1 + off] < vp[k + 1 + off]) ? k + 1 : k - 1;
+      const px = vp[pk + off], py = px - pk;
+      while (x > px && y > py) { ops.push({ type: "eq", ch: a[--x] }); y--; pts.push([x, y]); }
+      if (x === px) { ops.push({ type: "ins", ch: b[--y] }); }
+      else { ops.push({ type: "del", ch: a[--x] }); }
+      pts.push([x, y]);
+    }
+    return { ops: ops.reverse(), pts: pts.reverse() };
+  }
+
+  let cache = null;
+  function getColors() {
+    const cs = getComputedStyle(document.documentElement);
+    const dark = document.documentElement.classList.contains("dark");
+    return {
+      grid: cs.getPropertyValue("--rin-border").trim() || (dark ? "#27272a" : "#e4e4e7"),
+      text: cs.getPropertyValue("--rin-text").trim() || (dark ? "#f4f4f5" : "#18181b"),
+      muted: cs.getPropertyValue("--rin-text-muted").trim() || (dark ? "#a1a1aa" : "#65656e"),
+      accent: dark ? "#60a5fa" : "#2563eb",
+      frontier: dark ? "#34d399" : "#059669",
+    };
+  }
+
+  function draw() {
+    const a = elA.value, b = elB.value;
+    cache = computeMyers(a, b);
+    elStep.max = String(cache.maxD);
+    if (Number(elStep.value) > cache.maxD) elStep.value = String(cache.maxD);
+    renderGraph();
+  }
+
+  function renderGraph() {
+    const curD = Number(elStep.value);
+    const { n, m, maxD, steps, path } = cache;
+    elInfo.textContent = `d = ${curD} / ${maxD}` + (curD === maxD ? " (到达终点)" : "");
+    const c = getColors();
+    const cell = 38, pad = 34;
+    const W = Math.max(1, n) * cell + pad * 2;
+    const H = Math.max(1, m) * cell + pad * 2;
+    const ns = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(ns, "svg");
+    svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+    svg.setAttribute("width", String(W));
+
+    const mk = (tag, attrs) => {
+      const el = document.createElementNS(ns, tag);
+      for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, String(v));
+      return el;
+    };
+
+    for (let x = 0; x <= n; x++) {
+      svg.appendChild(mk("line", { x1: pad + x * cell, y1: pad, x2: pad + x * cell, y2: pad + m * cell, stroke: c.grid, "stroke-width": 1 }));
+      if (x < n) {
+        const t = mk("text", { x: pad + x * cell + cell / 2, y: pad - 12, "text-anchor": "middle", fill: c.muted, "font-size": 12, "font-family": "monospace" });
+        t.textContent = elA.value[x];
+        svg.appendChild(t);
+      }
+    }
+    for (let y = 0; y <= m; y++) {
+      svg.appendChild(mk("line", { x1: pad, y1: pad + y * cell, x2: pad + n * cell, y2: pad + y * cell, stroke: c.grid, "stroke-width": 1 }));
+      if (y < m) {
+        const t = mk("text", { x: pad - 14, y: pad + y * cell + cell / 2 + 4, "text-anchor": "middle", fill: c.muted, "font-size": 12, "font-family": "monospace" });
+        t.textContent = elB.value[y];
+        svg.appendChild(t);
+      }
+    }
+    for (let x = 0; x < n; x++) {
+      for (let y = 0; y < m; y++) {
+        if (elA.value[x] === elB.value[y]) {
+          svg.appendChild(mk("line", { x1: pad + x * cell, y1: pad + y * cell, x2: pad + (x + 1) * cell, y2: pad + (y + 1) * cell, stroke: c.grid, "stroke-dasharray": "3 3", "stroke-width": 1.2 }));
+        }
+      }
+    }
+    for (let i = 0; i <= curD && i < steps.length; i++) {
+      const active = i === curD;
+      for (const s of steps[i].segs) {
+        svg.appendChild(mk("line", {
+          x1: pad + s.x1 * cell, y1: pad + s.y1 * cell,
+          x2: pad + s.x2 * cell, y2: pad + s.y2 * cell,
+          stroke: active ? c.frontier : c.muted,
+          "stroke-opacity": active ? 0.95 : 0.35,
+          "stroke-width": active ? 2.6 : 1.5,
+          "stroke-linecap": "round",
+        }));
+      }
+    }
+    if (curD === maxD && path.pts.length > 1) {
+      const dAttr = path.pts.map(([x, y], idx) => `${idx ? "L" : "M"}${pad + x * cell},${pad + y * cell}`).join(" ");
+      svg.appendChild(mk("path", { d: dAttr, fill: "none", stroke: c.accent, "stroke-width": 3, "stroke-linejoin": "round", "stroke-linecap": "round" }));
+    }
+    svg.appendChild(mk("circle", { cx: pad, cy: pad, r: 4, fill: c.text }));
+    svg.appendChild(mk("circle", { cx: pad + n * cell, cy: pad + m * cell, r: 4.5, fill: curD === maxD ? c.accent : c.muted }));
+
+    elWrap.innerHTML = "";
+    elWrap.appendChild(svg);
+
+    elDiff.innerHTML = "";
+    const lbl = document.createElement("span");
+    lbl.className = "md-meta";
+    lbl.textContent = "最小编辑脚本 (SES): ";
+    elDiff.appendChild(lbl);
+    for (const op of path.ops) {
+      const sp = document.createElement("span");
+      sp.className = "md-op " + (op.type === "del" ? "md-op-del" : op.type === "ins" ? "md-op-ins" : "");
+      sp.textContent = (op.type === "del" ? "-" : op.type === "ins" ? "+" : "=") + op.ch;
+      elDiff.appendChild(sp);
+    }
+    window.rin?.resize();
+  }
+
+  elA.addEventListener("input", () => { draw(); elStep.value = elStep.max; renderGraph(); });
+  elB.addEventListener("input", () => { draw(); elStep.value = elStep.max; renderGraph(); });
+  elStep.addEventListener("input", renderGraph);
+  document.querySelectorAll("[data-a]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      elA.value = btn.dataset.a;
+      elB.value = btn.dataset.b;
+      draw();
+      elStep.value = elStep.max;
+      renderGraph();
+    });
+  });
+
+  draw();
+  elStep.value = elStep.max;
+  renderGraph();
+  window.rin?.onThemeChange(renderGraph);
+</script>
+```
+
 ## 手写实现：前向搜索 + 快照回溯
 
 只求距离 `D` 时 `V` 原地覆盖即可（`O(N + M)` 空间）；要输出增删行，每轮更新前把 `V` 存进 `trace`，抵达终点后倒推：

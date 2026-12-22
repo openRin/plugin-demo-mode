@@ -302,7 +302,7 @@ describe("@openrin/plugin-demo-mode", () => {
     const postCount = sqlite
       .query("SELECT COUNT(*) AS c FROM entries WHERE type = 'post'")
       .get() as { c: number };
-    expect(postCount.c).toBe(18);
+    expect(postCount.c).toBe(19);
 
     const pageCount = sqlite
       .query("SELECT COUNT(*) AS c FROM entries WHERE type = 'page'")
@@ -314,7 +314,7 @@ describe("@openrin/plugin-demo-mode", () => {
         "SELECT COUNT(*) AS c FROM entry_translations WHERE locale IN ('zh-CN', 'en') AND length(trim(title)) > 0 AND length(trim(summary)) > 0 AND length(trim(rendered_html)) > 0",
       )
       .get() as { c: number };
-    expect(translationStats.c).toBe(38);
+    expect(translationStats.c).toBe(40);
 
     const staleRenderCount = sqlite
       .query(
@@ -482,7 +482,7 @@ describe("@openrin/plugin-demo-mode", () => {
     const coverStats = sqlite
       .query("SELECT COUNT(*) AS c FROM entries WHERE type = 'post' AND cover_image LIKE '/blob/%'")
       .get() as { c: number };
-    expect(coverStats.c).toBe(18);
+    expect(coverStats.c).toBe(19);
 
     const inlineImgStats = sqlite
       .query(
@@ -499,11 +499,11 @@ describe("@openrin/plugin-demo-mode", () => {
     const assetCount = sqlite.query("SELECT COUNT(*) AS c FROM media_assets").get() as {
       c: number;
     };
-    expect(assetCount.c).toBe(31);
+    expect(assetCount.c).toBe(32);
     const variantCount = sqlite.query("SELECT COUNT(*) AS c FROM media_variants").get() as {
       c: number;
     };
-    expect(variantCount.c).toBe(31);
+    expect(variantCount.c).toBe(32);
 
     const activeThemeRow = sqlite
       .query("SELECT value_json FROM site_settings WHERE key = 'theme.active'")
@@ -519,9 +519,9 @@ describe("@openrin/plugin-demo-mode", () => {
     expect(plugin.id).toBe("demo-mode");
     db.resetMetrics();
     await resetDemoDatabase(db, {});
-    // Merged Batch 3 + packed multi-row inserts keep RTTs and statement count well below legacy 21 / 337
-    expect(db.subrequests).toBeLessThanOrEqual(18);
-    expect(db.statements.length).toBeLessThanOrEqual(190);
+    // Bounded 250 KB/batch safety cap keeps 19 posts (incl. live widget payloads) at <= 21 RTTs
+    expect(db.subrequests).toBeLessThanOrEqual(21);
+    expect(db.statements.length).toBeLessThanOrEqual(196);
     expect(Math.max(...db.statements.map((s) => s.bindCount))).toBeLessThanOrEqual(100);
     expect(
       db.statements.some((s) => /SELECT\s+id\s+FROM\s+tags\s+WHERE\s+slug\s*=/i.test(s.sql)),
@@ -543,12 +543,12 @@ describe("@openrin/plugin-demo-mode", () => {
     };
     expect(tableCounts).toEqual({
       settings: 15,
-      tags: 42,
-      entryTags: 54,
-      entryStats: 19,
+      tags: 44,
+      entryTags: 57,
+      entryStats: 20,
       friends: 5,
       moments: 8,
-      fts: 38,
+      fts: 40,
     });
     const orphanEntryTags = sqlite
       .query(
@@ -557,11 +557,11 @@ describe("@openrin/plugin-demo-mode", () => {
       .get() as { c: number };
     expect(orphanEntryTags.c).toBe(0);
 
-    // plugin_kv survives reset and restores all 31 media_assets & /blob/ covers
+    // plugin_kv survives reset and restores all 32 media_assets & /blob/ covers
     const restoredAssets = sqlite.query("SELECT COUNT(*) AS c FROM media_assets").get() as {
       c: number;
     };
-    expect(restoredAssets.c).toBe(31);
+    expect(restoredAssets.c).toBe(32);
 
     const directSeed = await seedDemoIfUninitialized(db, {});
     expect(directSeed).toEqual({ seeded: false });
@@ -1146,6 +1146,37 @@ CREATE TABLE entry_embeds (entry_id INTEGER NOT NULL, embed_type TEXT NOT NULL, 
       .get() as { value_json: string } | null;
     expect(entryNoticeSetting).not.toBeNull();
     expect(JSON.parse(entryNoticeSetting!.value_json).enabledOnPosts).toBe(true);
+
+    const liveSlugs = [
+      "markdown-syntax-and-extensions-showcase",
+      "piece-table-and-rope-text-buffers",
+      "myers-diff-notes",
+      "roaring-bitmap-compressed-sets",
+      "fractional-indexing-notes",
+    ];
+    for (const slug of liveSlugs) {
+      const rows = sqlite
+        .query(
+          `SELECT et.locale, et.rendered_html, et.features_json, et.render_version
+           FROM entry_translations et
+           JOIN entries e ON e.id = et.entry_id
+           WHERE e.slug = ?
+           ORDER BY et.locale ASC`,
+        )
+        .all(slug) as Array<{
+        locale: string;
+        rendered_html: string;
+        features_json: string;
+        render_version: number;
+      }>;
+      expect(rows.map((r) => r.locale)).toEqual(["en", "zh-CN"]);
+      for (const row of rows) {
+        expect(row.render_version).toBe(6);
+        expect(row.rendered_html).toContain('data-rin-live="1"');
+        expect(row.rendered_html).toContain("data-rin-live-code=");
+        expect(JSON.parse(row.features_json).hasLive).toBe(true);
+      }
+    }
 
     const mediaShelfSetting = sqlite
       .query("SELECT value_json, is_public FROM site_settings WHERE key = 'mediaShelf.config'")
