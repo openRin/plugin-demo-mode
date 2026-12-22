@@ -11,7 +11,12 @@ import {
   requireAdminJson,
   resolveDemoRouteDb,
 } from "./server/media-upload.ts";
-import { readMediaManifest, resetDemoDatabase, seedDemoIfUninitialized } from "./server/seed.ts";
+import {
+  readMediaManifest,
+  resetDemoDatabase,
+  resetDemoIfDirty,
+  seedDemoIfUninitialized,
+} from "./server/seed.ts";
 
 export type { DemoInternalFetch };
 
@@ -71,7 +76,8 @@ export function createDemoApiRoutes(options: CreateDemoApiRoutesOptions = {}) {
       markNoCache(c);
       return c.json({ error: { code: "INTERNAL_ERROR", message: "Missing DB binding" } }, 500);
     }
-    const res = await resetDemoDatabase(db, env);
+    const coalesceKey = (env.DB as object | undefined) ?? (db as unknown as object);
+    const res = await resetDemoDatabase(db, env, undefined, { coalesceKey });
     return c.json({ rolledBack: true, cacheEpoch: res.cacheEpoch }, 200);
   });
 
@@ -112,7 +118,8 @@ const plugin: ServerPluginDefinition = {
     ctx.onDispose(router.use("*", demoApiMiddleware));
     ctx.onDispose(
       cron.register("demo-mode:reset", async ({ db, env }) => {
-        await resetDemoDatabase(db, env);
+        const coalesceKey = (env.DB as object | undefined) ?? (db as unknown as object);
+        await resetDemoIfDirty(db, env, { coalesceKey });
       }),
     );
   },
