@@ -1,4 +1,4 @@
-import { type RinD1Database, Router } from "@openrin/contracts";
+import { Router } from "@openrin/contracts";
 import type { ServerPluginDefinition } from "@openrin/plugin-kernel/server";
 import { rateLimit } from "@openrin/server/rate-limit";
 import { getDemoCredentials } from "./server/config.ts";
@@ -9,6 +9,7 @@ import {
   handleDemoMediaUpload,
   markNoCache,
   requireAdminJson,
+  resolveDemoRouteDb,
 } from "./server/media-upload.ts";
 import { readMediaManifest, resetDemoDatabase, seedDemoIfUninitialized } from "./server/seed.ts";
 
@@ -37,7 +38,7 @@ export function createDemoApiRoutes(options: CreateDemoApiRoutesOptions = {}) {
     markNoCache(c);
     c.header("Cache-Control", "no-store");
     const env = (c.env ?? {}) as Record<string, unknown>;
-    const db = env.DB as RinD1Database | undefined;
+    const db = resolveDemoRouteDb(c, env);
     const archive = getDemoSeedArchive();
     const uploaded = db ? await readMediaManifest(db) : {};
     return c.json({
@@ -48,12 +49,13 @@ export function createDemoApiRoutes(options: CreateDemoApiRoutesOptions = {}) {
 
   app.post("/seed", rateLimit({ scope: "demo-seed", limit: 10, windowSec: 60 }), async (c) => {
     const env = (c.env ?? {}) as Record<string, unknown>;
-    const db = env.DB as RinD1Database | undefined;
+    const db = resolveDemoRouteDb(c, env);
     if (!db) {
       markNoCache(c);
       return c.json({ error: { code: "INTERNAL_ERROR", message: "Missing DB binding" } }, 500);
     }
-    const res = await seedDemoIfUninitialized(db, env);
+    const coalesceKey = (env.DB as object | undefined) ?? (db as unknown as object);
+    const res = await seedDemoIfUninitialized(db, env, { coalesceKey });
     if (!res.seeded) {
       markNoCache(c);
     }
@@ -64,7 +66,7 @@ export function createDemoApiRoutes(options: CreateDemoApiRoutesOptions = {}) {
     const denied = requireAdminJson(c);
     if (denied) return denied;
     const env = (c.env ?? {}) as Record<string, unknown>;
-    const db = env.DB as RinD1Database | undefined;
+    const db = resolveDemoRouteDb(c, env);
     if (!db) {
       markNoCache(c);
       return c.json({ error: { code: "INTERNAL_ERROR", message: "Missing DB binding" } }, 500);
