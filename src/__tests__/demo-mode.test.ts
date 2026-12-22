@@ -12,8 +12,11 @@ import {
 } from "../server/data.ts";
 import { demoApiMiddleware } from "../server/guard.ts";
 import {
+  clearDemoDirtyCache,
   computeSeedFingerprint,
+  DEMO_DIRTY_KEY,
   resetDemoDatabase,
+  resetDemoIfDirty,
   seedDemoIfUninitialized,
   writeMediaManifestEntry,
 } from "../server/seed.ts";
@@ -1471,5 +1474,101 @@ CREATE TABLE showcase_products (id INTEGER PRIMARY KEY AUTOINCREMENT, slug TEXT 
     };
     expect(manifestJson.uploaded[archivePath]?.assetId).toBe("77");
     expect(ctxDbPrepareCalls).toBeGreaterThan(prepareBeforeManifest);
+  });
+
+  test("resetDemoIfDirty skips idle resets with 0 D1 writes and resets once after mutating API calls", async () => {
+    const sqlite = new Database(":memory:");
+    sqlite.exec(SCHEMA_SQL);
+    const backing = createMockD1(sqlite);
+    const writeSqls: string[] = [];
+    const trackingDb: RinD1Database = {
+      prepare(sql: string) {
+        const inner = backing.prepare(sql);
+        const wrap = (stmt: RinD1PreparedStatement): RinD1PreparedStatement =>
+          ({
+            bind: (...args: unknown[]) => wrap(stmt.bind(...args)),
+            first: () => stmt.first(),
+            all: () => stmt.all(),
+            run: () => {
+              if (/^\s*(INSERT|UPDATE|DELETE|REPLACE)\b/i.test(sql)) writeSqls.push(sql);
+              return stmt.run();
+            },
+          }) as unknown as RinD1PreparedStatement;
+        return wrap(inner);
+      },
+      batch: (stmts) => {
+        writeSqls.push("BATCH");
+        return backing.batch(stmts);
+      },
+    };
+    const isReadOnlyBatch = (sqls: string[]) => sqls.every((s) => s === "BATCH");
+
+    // 1. Seed initially
+    await resetDemoDatabase(trackingDb, {});
+    clearDemoDirtyCache(trackingDb);
+
+    // 2. Idle resetDemoIfDirty performs 0 write statements (only 1 read batch)
+    writeSqls.length = 0;
+    const idleRes = await resetDemoIfDirty(trackingDb, {});
+    expect(idleRes).toEqual({ reset: false, skipped: true });
+    expect(isReadOnlyBatch(writeSqls)).toBe(true);
+    expect(writeSqls).toHaveLength(1);
+
+    // 3. Build middleware router
+    const { Router } = await import("@openrin/contracts");
+    const app = new Router();
+    app.use("*", demoApiMiddleware);
+    app.post("/api/v1/analytics/visit", (c) => c.json({ ok: true }));
+    app.post("/api/v1/comments", (c) => c.json({ ok: true }, 201));
+
+    // 4. Analytics visit must NOT mark demo dirty
+    writeSqls.length = 0;
+    const visitRes = await app.request(
+      "/api/v1/analytics/visit",
+      { method: "POST" },
+      { DB: trackingDb },
+    );
+    expect(visitRes.status).toBe(200);
+    expect(writeSqls).toHaveLength(0);
+    expect(
+      sqlite
+        .query("SELECT value_json FROM plugin_kv WHERE plugin_id = 'demo-mode' AND key = ?")
+        .get(DEMO_DIRTY_KEY),
+    ).toBeNull();
+
+    // 5. Real mutation marks dirty once; second mutation in same isolate writes 0 times
+    writeSqls.length = 0;
+    const commentRes1 = await app.request(
+      "/api/v1/comments",
+      { method: "POST" },
+      { DB: trackingDb },
+    );
+    expect(commentRes1.status).toBe(201);
+    expect(writeSqls.length).toBe(1);
+    expect(writeSqls[0]).toContain("INSERT INTO plugin_kv");
+
+    writeSqls.length = 0;
+    const commentRes2 = await app.request(
+      "/api/v1/comments",
+      { method: "POST" },
+      { DB: trackingDb },
+    );
+    expect(commentRes2.status).toBe(201);
+    expect(writeSqls).toHaveLength(0);
+
+    // 6. resetDemoIfDirty now resets and clears dirty marker
+    const dirtyRes = await resetDemoIfDirty(trackingDb, {});
+    expect(dirtyRes.reset).toBe(true);
+    expect(
+      sqlite
+        .query("SELECT value_json FROM plugin_kv WHERE plugin_id = 'demo-mode' AND key = ?")
+        .get(DEMO_DIRTY_KEY),
+    ).toBeNull();
+
+    // 7. Subsequent idle check skips with 0 writes again
+    writeSqls.length = 0;
+    const afterCleanRes = await resetDemoIfDirty(trackingDb, {});
+    expect(afterCleanRes).toEqual({ reset: false, skipped: true });
+    expect(writeSqls).toHaveLength(1);
   });
 });

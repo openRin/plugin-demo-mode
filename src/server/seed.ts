@@ -24,6 +24,27 @@ import {
 } from "./seed-media.ts";
 import { buildSocialContentQueue, seedComments } from "./seed-social.ts";
 
+export const DEMO_DIRTY_KEY = "dirty";
+const dirtyMarkedByDb = new WeakSet<object>();
+
+export function clearDemoDirtyCache(db: RinD1Database, coalesceKey?: object): void {
+  dirtyMarkedByDb.delete(db as unknown as object);
+  if (coalesceKey) dirtyMarkedByDb.delete(coalesceKey);
+}
+
+export async function markDemoDirty(db: RinD1Database, coalesceKey?: object): Promise<void> {
+  const key = coalesceKey ?? (db as unknown as object);
+  if (dirtyMarkedByDb.has(key)) return;
+  await db
+    .prepare(
+      "INSERT INTO plugin_kv (plugin_id, key, value_json, updated_at) VALUES (?, ?, 'true', ?) " +
+        "ON CONFLICT(plugin_id, key) DO UPDATE SET value_json = 'true', updated_at = excluded.updated_at",
+    )
+    .bind(DEMO_PLUGIN_ID, DEMO_DIRTY_KEY, new Date().toISOString())
+    .run();
+  dirtyMarkedByDb.add(key);
+}
+
 export { computeSeedFingerprint, readMediaManifest, writeMediaManifestEntry };
 
 async function readInitialStateForReset(db: RinD1Database): Promise<{
@@ -64,6 +85,7 @@ export async function resetDemoDatabase(
     mediaManifest: Record<string, DemoMediaManifestEntry>;
     existingTables?: ReadonlySet<string>;
   },
+  options?: { coalesceKey?: object },
 ): Promise<{ cacheEpoch: number }> {
   const creds = getDemoCredentials(env);
   const { prevEpoch, mediaManifest, existingTables } =
@@ -129,12 +151,22 @@ export async function resetDemoDatabase(
     allEntries,
     nowIso,
   });
-  const batch4Queue = [...variantQueue, ...settingsQueue, ...tagQueue];
+  const batch4Queue = [
+    ...variantQueue,
+    ...settingsQueue,
+    {
+      stmt: db
+        .prepare("DELETE FROM plugin_kv WHERE plugin_id = ? AND key = ?")
+        .bind(DEMO_PLUGIN_ID, DEMO_DIRTY_KEY),
+      weightChars: 64,
+    },
+    ...tagQueue,
+  ];
   const batch4Results = await executeBatchedStatementsWithResults<{ id: number; slug: string }>(
     db,
     batch4Queue,
   );
-  const tagResults = batch4Results.slice(variantQueue.length + settingsQueue.length);
+  const tagResults = batch4Results.slice(variantQueue.length + settingsQueue.length + 1);
   const tagIdBySlug = new Map<string, number>();
   for (const res of tagResults) {
     for (const row of res.results ?? []) {
@@ -171,7 +203,75 @@ export async function resetDemoDatabase(
     existingTables: existingTables ?? new Set<string>(),
   });
 
+  clearDemoDirtyCache(db, options?.coalesceKey);
+
   return { cacheEpoch: nextEpoch };
+}
+
+export async function resetDemoIfDirty(
+  db: RinD1Database,
+  env: Record<string, unknown>,
+  options?: { coalesceKey?: object },
+): Promise<{ reset: boolean; skipped?: boolean; cacheEpoch?: number }> {
+  const seedData = await loadDemoSeedData();
+  let initialized = false;
+  let storedFingerprint = "";
+  let prevEpoch = 0;
+  let mediaManifest: Record<string, DemoMediaManifestEntry> = {};
+  let isDirty = false;
+  let existingTables = new Set<string>();
+
+  try {
+    const res = await db.batch<{ key?: string; value_json?: string; name?: string }>([
+      db.prepare(
+        "SELECT key, value_json FROM site_settings WHERE key IN ('site.initialized', 'demo.seed_fingerprint', 'cache.epoch')",
+      ),
+      db
+        .prepare("SELECT key, value_json FROM plugin_kv WHERE plugin_id = ? AND key IN (?, ?)")
+        .bind(DEMO_PLUGIN_ID, MEDIA_MANIFEST_KEY, DEMO_DIRTY_KEY),
+      db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'"),
+    ]);
+    for (const row of res[0]?.results ?? []) {
+      if (row.key === "site.initialized") {
+        initialized = row.value_json ? JSON.parse(row.value_json) === true : false;
+      } else if (row.key === "demo.seed_fingerprint") {
+        storedFingerprint = String(row.value_json ? (JSON.parse(row.value_json) ?? "") : "");
+      } else if (row.key === "cache.epoch") {
+        const parsed = row.value_json ? Number(JSON.parse(row.value_json)) : 0;
+        prevEpoch = Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+      }
+    }
+    for (const row of res[1]?.results ?? []) {
+      if (row.key === MEDIA_MANIFEST_KEY) {
+        mediaManifest = parseMediaManifestJson(row.value_json);
+      } else if (row.key === DEMO_DIRTY_KEY) {
+        isDirty = row.value_json === "true" || row.value_json === '"true"';
+      }
+    }
+    existingTables = new Set(
+      (res[2]?.results ?? []).map((r) => String(r.name ?? "")).filter(Boolean),
+    );
+  } catch (err) {
+    if (!isMissingSchemaError(err)) {
+      throw err;
+    }
+    initialized = false;
+    mediaManifest = await readMediaManifest(db);
+  }
+
+  const expectedFingerprint = computeSeedFingerprint(seedData.contentHash, mediaManifest);
+  if (initialized && storedFingerprint === expectedFingerprint && !isDirty) {
+    clearDemoDirtyCache(db, options?.coalesceKey);
+    return { reset: false, skipped: true };
+  }
+
+  const res = await resetDemoDatabase(
+    db,
+    env,
+    { prevEpoch, mediaManifest, existingTables },
+    options,
+  );
+  return { reset: true, cacheEpoch: res.cacheEpoch };
 }
 
 const seedInFlight = new WeakMap<object, Promise<{ seeded: boolean; cacheEpoch?: number }>>();

@@ -1,8 +1,12 @@
 import type { MiddlewareHandler } from "@openrin/contracts";
+import { type DemoRouteContext, resolveDemoRouteDb } from "./media-upload.ts";
+import { markDemoDirty } from "./seed.ts";
 
 const READ_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 const SETTINGS_WRITE_METHODS = new Set(["PATCH", "PUT", "POST"]);
 const MAX_SETTINGS_BODY_BYTES = 1024 * 1024; // 1 MiB
+const NON_DIRTY_MUTATION_RE =
+  /^(?:\/api)?\/v1\/(?:analytics\/visit(?:\/|$)|plugins\/demo-mode\/(?:seed|rollback)(?:\/|$))/;
 
 const BLOCKED_DEMO_WRITE_RE =
   /^(?:\/api)?\/v1\/(?:setup(?:\/|$)|auth\/profile(?:\/|$)|users(?:\/|$)|tokens(?:\/|$)|admin\/(?:plugins|modules|import|media|ai|db-migrator|notifications|oauth-oidc|users|mailbox|shortlinks|friend-circle|media-shelf|downloads|showcase|guestbook|now|polls|reactions|entry-notice)(?:\/|$))/;
@@ -240,4 +244,15 @@ export const demoApiMiddleware: MiddlewareHandler = async (c, next) => {
   }
 
   await next();
+
+  if (!NON_DIRTY_MUTATION_RE.test(pathname) && (c.res?.status ?? 500) < 400) {
+    const env = (c.env ?? {}) as Record<string, unknown>;
+    const db = resolveDemoRouteDb(c as unknown as DemoRouteContext, env);
+    if (db) {
+      const coalesceKey = (env.DB as object | undefined) ?? (db as unknown as object);
+      await markDemoDirty(db, coalesceKey).catch((err) => {
+        console.warn("[demo-mode] Failed to mark demo dirty:", err);
+      });
+    }
+  }
 };
