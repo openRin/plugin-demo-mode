@@ -31,6 +31,14 @@ export function markNoCache(c: { header(name: string, value: string): void }): v
   c.header("X-Rin-Skip-D1-Bookmark", "1");
 }
 
+export function resolveDemoRouteDb(
+  c: DemoRouteContext,
+  env: Record<string, unknown>,
+): RinD1Database | undefined {
+  const ctx = c as unknown as { get?: (key: string) => unknown };
+  return (ctx.get?.("rawDb") ?? ctx.get?.("db") ?? env.DB) as RinD1Database | undefined;
+}
+
 export function requireAdminJson(c: DemoRouteContext): Response | null {
   const user = (c as unknown as { get?: (key: string) => unknown }).get?.("user") as
     | { role?: string }
@@ -106,7 +114,7 @@ export async function handleDemoMediaUpload(
   markNoCache(c);
 
   const env = (c.env ?? {}) as Record<string, unknown>;
-  const db = env.DB as RinD1Database | undefined;
+  const db = resolveDemoRouteDb(c, env);
   if (!db) {
     return c.json({ error: { code: "INTERNAL_ERROR", message: "Missing DB binding" } }, 500);
   }

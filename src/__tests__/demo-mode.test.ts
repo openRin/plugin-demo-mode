@@ -1312,4 +1312,164 @@ CREATE TABLE showcase_products (id INTEGER PRIMARY KEY AUTOINCREMENT, slug TEXT 
     } | null;
     expect(kept?.username).toBe("kept");
   });
+
+  test("routes prefer rawDb then db context over env.DB and coalesce concurrent /seed via env.DB", async () => {
+    const sqlite = new Database(":memory:");
+    sqlite.exec(SCHEMA_SQL);
+    const rawBacking = createMockD1(sqlite);
+
+    const envDb: RinD1Database = {
+      prepare() {
+        throw new Error("env.DB should not be used when rawDb/db context is provided");
+      },
+      async batch() {
+        throw new Error("env.DB should not be used when rawDb/db context is provided");
+      },
+    };
+
+    let rawDbBatchCalls = 0;
+    let seedACalls = 0;
+    let seedBCalls = 0;
+    let ctxDbPrepareCalls = 0;
+    const makeSpyDb = (onPrepare: () => void, onBatch: () => void): RinD1Database => ({
+      prepare: (sql: string) => {
+        onPrepare();
+        return rawBacking.prepare(sql);
+      },
+      async batch(stmts) {
+        onBatch();
+        return rawBacking.batch(stmts);
+      },
+    });
+
+    const seedData = await loadDemoSeedData();
+    const [archivePath, spec] = Object.entries(seedData.images)[0]!;
+    const imageBytes = readFileSync(join(import.meta.dir, "../../content", archivePath));
+    const routes = createDemoApiRoutes({
+      getInternalFetch: () => async () =>
+        new Response(
+          JSON.stringify({
+            item: {
+              id: 77,
+              key: `uploads/${archivePath}`,
+              url: `/blob/uploads/${archivePath}`,
+              mimeType: spec.mimeType,
+              sizeBytes: spec.sizeBytes,
+              width: spec.width,
+              height: spec.height,
+              variants: [],
+            },
+          }),
+          { status: 201, headers: { "Content-Type": "application/json" } },
+        ),
+    });
+
+    const { Router } = await import("@openrin/contracts");
+    const app = new Router();
+    app.use("*", async (c, next) => {
+      const ctx = c as unknown as { set: (k: string, v: unknown) => void };
+      const role = c.req.header("x-test-role");
+      if (role) ctx.set("user", { id: 1, role });
+      const dbMode = c.req.header("x-test-db-mode");
+      if (dbMode === "raw-a") {
+        ctx.set(
+          "rawDb",
+          makeSpyDb(
+            () => {
+              seedACalls += 1;
+            },
+            () => {
+              rawDbBatchCalls += 1;
+            },
+          ),
+        );
+        ctx.set("db", envDb);
+      } else if (dbMode === "raw-b") {
+        ctx.set(
+          "rawDb",
+          makeSpyDb(
+            () => {
+              seedBCalls += 1;
+            },
+            () => {
+              rawDbBatchCalls += 1;
+            },
+          ),
+        );
+        ctx.set("db", envDb);
+      } else if (dbMode === "ctx") {
+        ctx.set(
+          "db",
+          makeSpyDb(
+            () => {
+              ctxDbPrepareCalls += 1;
+            },
+            () => {},
+          ),
+        );
+      }
+      await next();
+    });
+    app.route("/", routes);
+
+    // 1. Concurrent /seed calls with distinct rawDb wrappers sharing env.DB coalesce to one run
+    const [seedA, seedB] = await Promise.all([
+      app.request(
+        "/seed",
+        { method: "POST", headers: { "x-test-db-mode": "raw-a" } },
+        { DB: envDb },
+      ),
+      app.request(
+        "/seed",
+        { method: "POST", headers: { "x-test-db-mode": "raw-b" } },
+        { DB: envDb },
+      ),
+    ]);
+    expect(seedA.status).toBe(201);
+    expect(seedB.status).toBe(201);
+    expect(await seedA.json()).toEqual(await seedB.json());
+    expect(seedACalls).toBeGreaterThan(0);
+    expect(seedBCalls).toBe(0);
+    expect(rawDbBatchCalls).toBeGreaterThan(0);
+    const batchCountAfterSeed = rawDbBatchCalls;
+
+    // 2. /rollback uses rawDb when present
+    const rollbackRes = await app.request(
+      "/rollback",
+      { method: "POST", headers: { "x-test-role": "admin", "x-test-db-mode": "raw-a" } },
+      { DB: envDb },
+    );
+    expect(rollbackRes.status).toBe(200);
+    expect(rawDbBatchCalls).toBeGreaterThan(batchCountAfterSeed);
+
+    // 3. /media falls back to c.get("db") when rawDb is absent
+    const form = new FormData();
+    form.set("archivePath", archivePath);
+    form.set("file", new File([imageBytes], archivePath, { type: spec.mimeType }));
+    const mediaRes = await app.request(
+      "/media",
+      {
+        method: "POST",
+        headers: { "x-test-role": "admin", "x-test-db-mode": "ctx" },
+        body: form,
+      },
+      { DB: envDb },
+    );
+    expect(mediaRes.status).toBe(201);
+    expect(ctxDbPrepareCalls).toBeGreaterThan(0);
+
+    // 4. /media-manifest uses c.get("db") and sees the uploaded entry
+    const prepareBeforeManifest = ctxDbPrepareCalls;
+    const manifestRes = await app.request(
+      "/media-manifest",
+      { headers: { "x-test-db-mode": "ctx" } },
+      { DB: envDb },
+    );
+    expect(manifestRes.status).toBe(200);
+    const manifestJson = (await manifestRes.json()) as {
+      uploaded: Record<string, { assetId: string }>;
+    };
+    expect(manifestJson.uploaded[archivePath]?.assetId).toBe("77");
+    expect(ctxDbPrepareCalls).toBeGreaterThan(prepareBeforeManifest);
+  });
 });

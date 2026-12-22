@@ -238,8 +238,9 @@ async function runSeedDemoIfUninitialized(
 export async function seedDemoIfUninitialized(
   db: RinD1Database,
   env: Record<string, unknown>,
+  options?: { coalesceKey?: object },
 ): Promise<{ seeded: boolean; cacheEpoch?: number }> {
-  const key = db as unknown as object;
+  const key = options?.coalesceKey ?? (db as unknown as object);
   const existing = seedInFlight.get(key);
   if (existing) {
     return existing;
