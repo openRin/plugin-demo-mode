@@ -1175,6 +1175,14 @@ CREATE TABLE entry_embeds (entry_id INTEGER NOT NULL, embed_type TEXT NOT NULL, 
         expect(row.rendered_html).toContain('data-rin-live="1"');
         expect(row.rendered_html).toContain("data-rin-live-code=");
         expect(JSON.parse(row.features_json).hasLive).toBe(true);
+        if (slug === "markdown-syntax-and-extensions-showcase") {
+          expect(JSON.parse(row.features_json).hasMath).toBe(true);
+          expect(row.rendered_html).toContain('class="katex"');
+          expect(row.rendered_html).toContain('class="katex-display"');
+          expect(row.rendered_html).toContain("$10/$20");
+          expect(row.rendered_html).toContain("$50");
+          expect(row.rendered_html).not.toContain("$E = mc^2$");
+        }
       }
     }
 
