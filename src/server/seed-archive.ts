@@ -76,7 +76,7 @@ export async function buildEntryContentQueue(
             renderMode: pre.renderMode,
             plainText: pre.plainText,
           }
-        : await renderMarkdownEdgeFallback(contentMd);
+        : await renderMarkdownEdgeFallback(contentMd, { allowStyleBlocks: true });
       const tocJson = JSON.stringify(compiled.toc);
       const featuresJson = JSON.stringify(compiled.features);
 

@@ -130,6 +130,201 @@ pieces:
   [3] { source: 'original', start: 11, length: 1 }  -> "!"
 ```
 
+光看静态表格还不够直观，可以直接在下面亲手插入、删除或撤销几次，观察 `original` 缓冲区如何纹丝不动，只有 `add` 不断追加、`pieces` 描述符按需分裂：
+
+```html live title="交互式 Piece Table：只追加、不覆写的片段表操作演示" height="330"
+<style>
+  .pt { border: 1px solid var(--rin-border, #e4e4e7); border-radius: 10px; background: var(--rin-surface, #fff); padding: 14px; display: flex; flex-direction: column; gap: 12px; font-size: 13px; }
+  .pt-out { font-family: var(--rin-font-mono); font-size: 13px; padding: 10px 12px; border: 1px solid var(--rin-border, #e4e4e7); border-radius: 7px; white-space: pre-wrap; word-break: break-word; line-height: 1.5; min-height: 40px; }
+  .pt-tok-orig { background: rgba(59, 130, 246, 0.14); border-radius: 3px; padding: 1px 0; }
+  .pt-tok-add { background: rgba(16, 185, 129, 0.18); border-radius: 3px; padding: 1px 0; }
+  html.dark .pt-tok-orig { background: rgba(96, 165, 250, 0.22); }
+  html.dark .pt-tok-add { background: rgba(52, 211, 153, 0.22); }
+  .pt-controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .pt-controls input[type="text"], .pt-controls input[type="number"] {
+    font: inherit; font-family: var(--rin-font-mono); font-size: 12px; padding: 6px 8px;
+    border: 1px solid var(--rin-border, #e4e4e7); border-radius: 6px; background: transparent; color: var(--rin-text, #18181b);
+  }
+  .pt-controls input[type="text"] { flex: 1 1 120px; min-width: 90px; }
+  .pt-controls input[type="number"] { width: 64px; }
+  .pt-btn { font: inherit; font-size: 12px; padding: 6px 10px; border: 1px solid var(--rin-border, #e4e4e7); border-radius: 6px; background: transparent; color: var(--rin-text, #18181b); cursor: pointer; }
+  .pt-btn:hover:not(:disabled) { background: var(--rin-surface-muted, #f4f4f5); }
+  .pt-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+  .pt-btn-primary { background: var(--rin-accent, #18181b); color: var(--rin-accent-foreground, #fff); border-color: var(--rin-accent, #18181b); }
+  .pt-btn-primary:hover:not(:disabled) { opacity: 0.9; background: var(--rin-accent, #18181b); }
+  .pt-bufs { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; }
+  .pt-box { border: 1px solid var(--rin-border, #e4e4e7); border-radius: 7px; padding: 8px 10px; }
+  .pt-label { font-size: 11px; color: var(--rin-text-muted, #65656e); margin-bottom: 4px; display: flex; justify-content: space-between; gap: 6px; }
+  .pt-mono { font-family: var(--rin-font-mono); font-size: 12px; word-break: break-all; }
+  .pt-table-wrap { overflow-x: auto; border: 1px solid var(--rin-border, #e4e4e7); border-radius: 7px; }
+  .pt-table { width: 100%; border-collapse: collapse; font-family: var(--rin-font-mono); font-size: 11.5px; }
+  .pt-table th, .pt-table td { padding: 5px 8px; text-align: left; border-bottom: 1px solid var(--rin-border, #e4e4e7); white-space: nowrap; }
+  .pt-table tr:last-child td { border-bottom: 0; }
+  .pt-table th { color: var(--rin-text-muted, #65656e); font-weight: 500; }
+  .pt-src { display: inline-block; padding: 1px 6px; border-radius: 4px; font-size: 10.5px; border: 1px solid var(--rin-border, #e4e4e7); }
+  .pt-lbl { font-size: 11px; color: var(--rin-text-muted, #65656e); display: flex; align-items: center; gap: 4px; }
+</style>
+<div class="pt">
+  <div class="pt-out" id="pt-doc" aria-label="Document preview"></div>
+  <div class="pt-controls">
+    <label class="pt-lbl">偏移 <input id="pt-offset" type="number" min="0" value="5"></label>
+    <input id="pt-text" type="text" value=" fast" placeholder="要插入的文本">
+    <button type="button" class="pt-btn pt-btn-primary" id="pt-insert">插入</button>
+    <button type="button" class="pt-btn" id="pt-del">删 1 字</button>
+    <button type="button" class="pt-btn" id="pt-undo" disabled>撤销</button>
+    <button type="button" class="pt-btn" id="pt-reset">重置</button>
+  </div>
+  <div class="pt-bufs">
+    <div class="pt-box">
+      <div class="pt-label"><span>original（只读）</span><span id="pt-orig-len"></span></div>
+      <div class="pt-mono" id="pt-orig"></div>
+    </div>
+    <div class="pt-box">
+      <div class="pt-label"><span>add（只追加）</span><span id="pt-add-len"></span></div>
+      <div class="pt-mono" id="pt-add"></div>
+    </div>
+  </div>
+  <div class="pt-table-wrap">
+    <table class="pt-table">
+      <thead><tr><th>#</th><th>source</th><th>start</th><th>length</th><th>slice</th></tr></thead>
+      <tbody id="pt-tbody"></tbody>
+    </table>
+  </div>
+</div>
+<script>
+  const ORIG = "Hello World!";
+  let addBuf = " beautiful";
+  let pieces = [
+    { source: "original", start: 0, length: 5 },
+    { source: "add", start: 0, length: 10 },
+    { source: "original", start: 5, length: 7 },
+  ];
+  let history = [];
+
+  const elDoc = document.getElementById("pt-doc");
+  const elOrig = document.getElementById("pt-orig");
+  const elAdd = document.getElementById("pt-add");
+  const elOrigLen = document.getElementById("pt-orig-len");
+  const elAddLen = document.getElementById("pt-add-len");
+  const elTbody = document.getElementById("pt-tbody");
+  const elOffset = document.getElementById("pt-offset");
+  const elText = document.getElementById("pt-text");
+  const btnInsert = document.getElementById("pt-insert");
+  const btnDel = document.getElementById("pt-del");
+  const btnUndo = document.getElementById("pt-undo");
+  const btnReset = document.getElementById("pt-reset");
+
+  const sliceOf = (p) => (p.source === "original" ? ORIG : addBuf).slice(p.start, p.start + p.length);
+  const totalLen = () => pieces.reduce((s, p) => s + p.length, 0);
+  const snap = () => pieces.map((p) => ({ ...p }));
+
+  function findLoc(off) {
+    const len = totalLen();
+    const o = Math.max(0, Math.min(len, off));
+    if (o === len) return { index: pieces.length, pieceOffset: 0 };
+    let acc = 0;
+    for (let i = 0; i < pieces.length; i++) {
+      if (o < acc + pieces[i].length) return { index: i, pieceOffset: o - acc };
+      acc += pieces[i].length;
+    }
+    return { index: pieces.length, pieceOffset: 0 };
+  }
+
+  function insertAt(off, str) {
+    if (!str) return;
+    history.push(snap());
+    const { index, pieceOffset } = findLoc(off);
+    const addStart = addBuf.length;
+    addBuf += str;
+    if (pieceOffset === 0 && index > 0) {
+      const prev = pieces[index - 1];
+      if (prev.source === "add" && prev.start + prev.length === addStart) {
+        prev.length += str.length;
+        render(Math.min(totalLen(), off + str.length));
+        return;
+      }
+    }
+    const np = { source: "add", start: addStart, length: str.length };
+    if (pieceOffset === 0) {
+      pieces.splice(index, 0, np);
+    } else {
+      const t = pieces[index];
+      pieces.splice(
+        index,
+        1,
+        { source: t.source, start: t.start, length: pieceOffset },
+        np,
+        { source: t.source, start: t.start + pieceOffset, length: t.length - pieceOffset },
+      );
+    }
+    render(Math.min(totalLen(), off + str.length));
+  }
+
+  function deleteOneAt(off) {
+    const len = totalLen();
+    if (len === 0) return;
+    const o = Math.max(0, Math.min(len - 1, off));
+    history.push(snap());
+    const { index, pieceOffset } = findLoc(o);
+    const t = pieces[index];
+    const repl = [];
+    if (pieceOffset > 0) repl.push({ source: t.source, start: t.start, length: pieceOffset });
+    if (pieceOffset + 1 < t.length) repl.push({ source: t.source, start: t.start + pieceOffset + 1, length: t.length - pieceOffset - 1 });
+    pieces.splice(index, 1, ...repl);
+    render(o);
+  }
+
+  function render(nextOffset) {
+    elDoc.innerHTML = "";
+    for (const p of pieces) {
+      const span = document.createElement("span");
+      span.className = p.source === "original" ? "pt-tok-orig" : "pt-tok-add";
+      span.textContent = sliceOf(p);
+      elDoc.appendChild(span);
+    }
+    elOrig.textContent = JSON.stringify(ORIG);
+    elAdd.textContent = JSON.stringify(addBuf);
+    elOrigLen.textContent = ORIG.length + " chars";
+    elAddLen.textContent = addBuf.length + " chars";
+    elTbody.innerHTML = "";
+    pieces.forEach((p, idx) => {
+      const tr = document.createElement("tr");
+      const s = sliceOf(p);
+      tr.innerHTML = `<td>${idx}</td><td><span class="pt-src">${p.source}</span></td><td>${p.start}</td><td>${p.length}</td><td></td>`;
+      tr.lastElementChild.textContent = JSON.stringify(s);
+      elTbody.appendChild(tr);
+    });
+    const maxLen = totalLen();
+    elOffset.max = String(maxLen);
+    if (typeof nextOffset === "number") elOffset.value = String(Math.max(0, Math.min(maxLen, nextOffset)));
+    btnUndo.disabled = history.length === 0;
+    btnDel.disabled = maxLen === 0;
+    window.rin?.resize();
+  }
+
+  btnInsert.addEventListener("click", () => insertAt(Number(elOffset.value) || 0, elText.value));
+  btnDel.addEventListener("click", () => deleteOneAt(Number(elOffset.value) || 0));
+  btnUndo.addEventListener("click", () => {
+    if (!history.length) return;
+    pieces = history.pop();
+    render();
+  });
+  btnReset.addEventListener("click", () => {
+    addBuf = " beautiful";
+    pieces = [
+      { source: "original", start: 0, length: 5 },
+      { source: "add", start: 0, length: 10 },
+      { source: "original", start: 5, length: 7 },
+    ];
+    history = [];
+    elText.value = " fast";
+    render(15);
+  });
+
+  render(15);
+</script>
+```
+
 看出它的厉害之处了吗？
 
 不管你打开的是 1MB 还是 500MB 的文件，冷启动时只需要把 `original` 放进内存，建一个长度为 1 的 `pieces` 数组就结束了，几乎没有额外内存膨胀。如果是在 C/Rust/Zig 这类支持系统调用的原生桌面编辑器里，你甚至可以直接对磁盘文件调用 `mmap`（内存映射）作为 `original` 缓冲区。这意味着打开一个 500MB 日志文件时，操作系统根本不需要把 500MB 数据读进物理内存，只有当用户的视口真正滚动到第 200 万行时，内核才会通过缺页中断（Page Fault）按 4KB 的页粒度按需加载那一小块磁盘数据。这种冷启动速度是 `string[]` 永远追不上的。

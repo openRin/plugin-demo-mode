@@ -180,6 +180,147 @@ $$1024 \times 8\text{ bytes} = 8192\text{ bytes} = 8\text{ KB}$$
 1. 对于 `ArrayContainer`：从头扫一遍有序数组，只要相邻两个元素差值 `arr[i] - arr[i - 1] > 1`，就说明开启了一段新的 Run。扫完得到总数 `r`，如果 `2 + 4 * r < 2 * cardinality`，立刻原地转成 `RunContainer`。
 2. 对于 `BitmapContainer`：用位运算可以做到无分支统计 Run 数量！对每个 64 位字 `w`，计算 `(w & ~(w << 1))`（再处理好上一个字的最高位进位），就能直接用 `popcnt` 数出这个字里有多少段连续 1 的起点。1024 个字扫完就能拿到精确的 `r`，只要 `r < 2048` 就立刻转换成 `RunContainer`，释放掉原本的 8 KB 位图内存。
 
+点选下面的格子或切换预设分布，实时比较单个 16-bit 桶在 `Array` / `Bitmap` / `Run` 三种容器下的精确字节占用（为了直观展示，这里用 64 个槽位模拟低位密度，同时支持「模拟 4096+ 临界」观察真实的 8 KB 晋升拐点）：
+
+```html live title="交互式 Roaring 容器选型器：三种容器的实时字节账本" height="330"
+<style>
+  .rb { border: 1px solid var(--rin-border, #e4e4e7); border-radius: 10px; background: var(--rin-surface, #fff); padding: 14px; display: flex; flex-direction: column; gap: 12px; font-size: 13px; }
+  .rb-bar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  .rb-btn { font: inherit; font-size: 11.5px; padding: 5px 9px; border: 1px solid var(--rin-border, #e4e4e7); border-radius: 6px; background: transparent; color: var(--rin-text, #18181b); cursor: pointer; }
+  .rb-btn:hover { background: var(--rin-surface-muted, #f4f4f5); }
+  .rb-btn.active { background: var(--rin-accent, #18181b); color: var(--rin-accent-foreground, #fff); border-color: var(--rin-accent, #18181b); }
+  .rb-grid { display: grid; grid-template-columns: repeat(16, 1fr); gap: 3px; }
+  .rb-cell { aspect-ratio: 1; border: 1px solid var(--rin-border, #e4e4e7); border-radius: 3px; background: transparent; padding: 0; cursor: pointer; transition: background 80ms ease; }
+  .rb-cell.on { background: var(--rin-accent, #18181b); border-color: var(--rin-accent, #18181b); }
+  .rb-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 8px; }
+  .rb-stat { border: 1px solid var(--rin-border, #e4e4e7); border-radius: 7px; padding: 8px 10px; display: flex; flex-direction: column; gap: 4px; }
+  .rb-stat.win { border-color: var(--rin-accent, #18181b); }
+  .rb-stat-top { display: flex; justify-content: space-between; font-size: 12px; font-weight: 600; align-items: center; }
+  .rb-tag { font-size: 10px; font-weight: 500; padding: 1px 6px; border-radius: 4px; border: 1px solid var(--rin-border, #e4e4e7); color: var(--rin-text-muted, #65656e); }
+  .rb-stat.win .rb-tag { background: var(--rin-accent, #18181b); color: var(--rin-accent-foreground, #fff); border-color: var(--rin-accent, #18181b); }
+  .rb-bytes { font-family: var(--rin-font-mono); font-size: 15px; }
+  .rb-meter { height: 5px; border-radius: 3px; background: var(--rin-surface-muted, #f4f4f5); overflow: hidden; }
+  .rb-meter > div { height: 100%; background: var(--rin-accent, #18181b); transition: width 140ms ease; }
+  .rb-meta { font-family: var(--rin-font-mono); font-size: 11.5px; color: var(--rin-text-muted, #65656e); display: flex; flex-wrap: wrap; gap: 10px; justify-content: space-between; }
+  .rb-scale { display: flex; align-items: center; gap: 8px; font-size: 11.5px; color: var(--rin-text-muted, #65656e); flex-wrap: wrap; }
+  .rb-scale input { flex: 1; min-width: 120px; accent-color: var(--rin-accent, #18181b); }
+  @media (max-width: 420px) { .rb-grid { grid-template-columns: repeat(8, 1fr); } }
+</style>
+<div class="rb">
+  <div class="rb-bar">
+    <button type="button" class="rb-btn" data-preset="sparse">稀疏点集</button>
+    <button type="button" class="rb-btn" data-preset="runs">连续区间</button>
+    <button type="button" class="rb-btn" data-preset="dense">稠密随机</button>
+    <button type="button" class="rb-btn" data-preset="full">全满 1 段</button>
+    <button type="button" class="rb-btn" data-preset="clear">清空</button>
+  </div>
+  <div class="rb-grid" id="rb-grid" aria-label="64-bit interactive container preview"></div>
+  <div class="rb-scale">
+    <span>缩放系数 (放大到 65536 真实桶)</span>
+    <input id="rb-scale" type="range" min="1" max="1024" value="1">
+    <span id="rb-scale-val" style="font-family:var(--rin-font-mono)">×1</span>
+  </div>
+  <div class="rb-meta">
+    <span id="rb-card">基数 n = 0</span>
+    <span id="rb-runs">连续段 r = 0</span>
+    <span id="rb-formula">Bitmap 固定 8192 B (临界 n = 4096)</span>
+  </div>
+  <div class="rb-stats" id="rb-stats"></div>
+</div>
+<script>
+  const N = 64;
+  const bits = new Uint8Array(N);
+  const elGrid = document.getElementById("rb-grid");
+  const elScale = document.getElementById("rb-scale");
+  const elScaleVal = document.getElementById("rb-scale-val");
+  const elCard = document.getElementById("rb-card");
+  const elRuns = document.getElementById("rb-runs");
+  const elStats = document.getElementById("rb-stats");
+
+  for (let i = 0; i < N; i++) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "rb-cell";
+    b.title = "bit " + i;
+    b.addEventListener("click", () => {
+      bits[i] = bits[i] ? 0 : 1;
+      b.classList.toggle("on", !!bits[i]);
+      update();
+    });
+    elGrid.appendChild(b);
+  }
+
+  function applyPreset(name) {
+    bits.fill(0);
+    if (name === "sparse") {
+      [2, 13, 29, 44, 58].forEach((i) => (bits[i] = 1));
+      elScale.value = "1";
+    } else if (name === "runs") {
+      for (let i = 4; i <= 26; i++) bits[i] = 1;
+      for (let i = 36; i <= 54; i++) bits[i] = 1;
+      elScale.value = "1024";
+    } else if (name === "dense") {
+      for (let i = 0; i < N; i++) if ((i * 7 + 3) % 11 < 6) bits[i] = 1;
+      elScale.value = "1024";
+    } else if (name === "full") {
+      bits.fill(1);
+      elScale.value = "1024";
+    }
+    Array.from(elGrid.children).forEach((el, i) => el.classList.toggle("on", !!bits[i]));
+    update();
+  }
+
+  function update() {
+    const scale = Number(elScale.value);
+    elScaleVal.textContent = "×" + scale;
+    let ones = 0, rawRuns = 0;
+    for (let i = 0; i < N; i++) {
+      if (bits[i]) {
+        ones++;
+        if (i === 0 || !bits[i - 1]) rawRuns++;
+      }
+    }
+    const card = ones * scale;
+    const runs = scale === 1 ? rawRuns : Math.min(2048, rawRuns * (ones > 0 && rawRuns > 6 ? Math.min(scale, 90) : 1));
+    const arrBytes = card * 2;
+    const bmBytes = 8192;
+    const runBytes = rawRuns === 0 ? 0 : 2 + runs * 4;
+    const winner =
+      card === 0 ? "array" :
+      runBytes < Math.min(arrBytes, bmBytes) ? "run" :
+      card <= 4096 ? "array" : "bitmap";
+
+    elCard.textContent = `基数 n = ${card.toLocaleString()}`;
+    elRuns.textContent = `连续段 r = ${rawRuns === 0 ? 0 : runs.toLocaleString()}`;
+
+    const rows = [
+      { id: "array", name: "ArrayContainer", bytes: arrBytes, desc: "2 × n" },
+      { id: "bitmap", name: "BitmapContainer", bytes: bmBytes, desc: "固定 8 KB" },
+      { id: "run", name: "RunContainer", bytes: runBytes, desc: "2 + 4 × r" },
+    ];
+    const maxB = Math.max(8192, arrBytes, runBytes, 1);
+    elStats.innerHTML = "";
+    for (const r of rows) {
+      const box = document.createElement("div");
+      box.className = "rb-stat" + (winner === r.id ? " win" : "");
+      const pct = Math.min(100, Math.round((r.bytes / maxB) * 100));
+      box.innerHTML =
+        `<div class="rb-stat-top"><span>${r.name}</span><span class="rb-tag">${winner === r.id ? "胜出" : r.desc}</span></div>` +
+        `<div class="rb-bytes">${r.bytes.toLocaleString()} B</div>` +
+        `<div class="rb-meter"><div style="width:${pct}%"></div></div>`;
+      elStats.appendChild(box);
+    }
+    window.rin?.resize();
+  }
+
+  document.querySelectorAll("[data-preset]").forEach((btn) =>
+    btn.addEventListener("click", () => applyPreset(btn.dataset.preset)),
+  );
+  elScale.addEventListener("input", update);
+  applyPreset("runs");
+</script>
+```
+
 如果一个原本有几百万连续用户的标签，在执行完 `runOptimize()` 之后，整张表的内存占用经常能从几百 KB 直接掉到几百字节。这种"写入时保持简单，落盘前统一压榨"的节奏，非常契合 OLAP 数据库先写 MemTable 再 Compact 成只读 Segment 的工作流。
 
 ---

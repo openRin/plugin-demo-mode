@@ -163,6 +163,146 @@ In practice, libraries do not convert to `RunContainer` on every `add(x)`, becau
 - On an `ArrayContainer`, count indices where `arr[i] - arr[i - 1] > 1`.
 - On a `BitmapContainer`, use branchless bit tricks like `popcnt(w & ~(w << 1))` across the 1,024 words (carrying the previous word's MSB) to count run starts in nanoseconds, converting in-place whenever `r < 2048`.
 
+Toggle cells or switch presets below to compare exact byte sizes across `Array`, `Bitmap`, and `Run` containers (64 interactive slots that can scale up to a full 65,536-value chunk to reveal the 4,096 / 8 KB crossover):
+
+```html live title="Interactive Roaring container inspector: Array vs Bitmap vs Run bytes" height="330"
+<style>
+  .rb { border: 1px solid var(--rin-border, #e4e4e7); border-radius: 10px; background: var(--rin-surface, #fff); padding: 14px; display: flex; flex-direction: column; gap: 12px; font-size: 13px; }
+  .rb-bar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  .rb-btn { font: inherit; font-size: 11.5px; padding: 5px 9px; border: 1px solid var(--rin-border, #e4e4e7); border-radius: 6px; background: transparent; color: var(--rin-text, #18181b); cursor: pointer; }
+  .rb-btn:hover { background: var(--rin-surface-muted, #f4f4f5); }
+  .rb-grid { display: grid; grid-template-columns: repeat(16, 1fr); gap: 3px; }
+  .rb-cell { aspect-ratio: 1; border: 1px solid var(--rin-border, #e4e4e7); border-radius: 3px; background: transparent; padding: 0; cursor: pointer; transition: background 80ms ease; }
+  .rb-cell.on { background: var(--rin-accent, #18181b); border-color: var(--rin-accent, #18181b); }
+  .rb-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 8px; }
+  .rb-stat { border: 1px solid var(--rin-border, #e4e4e7); border-radius: 7px; padding: 8px 10px; display: flex; flex-direction: column; gap: 4px; }
+  .rb-stat.win { border-color: var(--rin-accent, #18181b); }
+  .rb-stat-top { display: flex; justify-content: space-between; font-size: 12px; font-weight: 600; align-items: center; }
+  .rb-tag { font-size: 10px; font-weight: 500; padding: 1px 6px; border-radius: 4px; border: 1px solid var(--rin-border, #e4e4e7); color: var(--rin-text-muted, #65656e); }
+  .rb-stat.win .rb-tag { background: var(--rin-accent, #18181b); color: var(--rin-accent-foreground, #fff); border-color: var(--rin-accent, #18181b); }
+  .rb-bytes { font-family: var(--rin-font-mono); font-size: 15px; }
+  .rb-meter { height: 5px; border-radius: 3px; background: var(--rin-surface-muted, #f4f4f5); overflow: hidden; }
+  .rb-meter > div { height: 100%; background: var(--rin-accent, #18181b); transition: width 140ms ease; }
+  .rb-meta { font-family: var(--rin-font-mono); font-size: 11.5px; color: var(--rin-text-muted, #65656e); display: flex; flex-wrap: wrap; gap: 10px; justify-content: space-between; }
+  .rb-scale { display: flex; align-items: center; gap: 8px; font-size: 11.5px; color: var(--rin-text-muted, #65656e); flex-wrap: wrap; }
+  .rb-scale input { flex: 1; min-width: 120px; accent-color: var(--rin-accent, #18181b); }
+  @media (max-width: 420px) { .rb-grid { grid-template-columns: repeat(8, 1fr); } }
+</style>
+<div class="rb">
+  <div class="rb-bar">
+    <button type="button" class="rb-btn" data-preset="sparse">Sparse</button>
+    <button type="button" class="rb-btn" data-preset="runs">Contiguous runs</button>
+    <button type="button" class="rb-btn" data-preset="dense">Dense scattered</button>
+    <button type="button" class="rb-btn" data-preset="full">Full chunk</button>
+    <button type="button" class="rb-btn" data-preset="clear">Clear</button>
+  </div>
+  <div class="rb-grid" id="rb-grid" aria-label="64-bit interactive container preview"></div>
+  <div class="rb-scale">
+    <span>Scale factor (toward 65,536-value chunk)</span>
+    <input id="rb-scale" type="range" min="1" max="1024" value="1">
+    <span id="rb-scale-val" style="font-family:var(--rin-font-mono)">×1</span>
+  </div>
+  <div class="rb-meta">
+    <span id="rb-card">Cardinality n = 0</span>
+    <span id="rb-runs">Runs r = 0</span>
+    <span>Bitmap fixed 8,192 B (threshold n = 4,096)</span>
+  </div>
+  <div class="rb-stats" id="rb-stats"></div>
+</div>
+<script>
+  const N = 64;
+  const bits = new Uint8Array(N);
+  const elGrid = document.getElementById("rb-grid");
+  const elScale = document.getElementById("rb-scale");
+  const elScaleVal = document.getElementById("rb-scale-val");
+  const elCard = document.getElementById("rb-card");
+  const elRuns = document.getElementById("rb-runs");
+  const elStats = document.getElementById("rb-stats");
+
+  for (let i = 0; i < N; i++) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "rb-cell";
+    b.title = "bit " + i;
+    b.addEventListener("click", () => {
+      bits[i] = bits[i] ? 0 : 1;
+      b.classList.toggle("on", !!bits[i]);
+      update();
+    });
+    elGrid.appendChild(b);
+  }
+
+  function applyPreset(name) {
+    bits.fill(0);
+    if (name === "sparse") {
+      [2, 13, 29, 44, 58].forEach((i) => (bits[i] = 1));
+      elScale.value = "1";
+    } else if (name === "runs") {
+      for (let i = 4; i <= 26; i++) bits[i] = 1;
+      for (let i = 36; i <= 54; i++) bits[i] = 1;
+      elScale.value = "1024";
+    } else if (name === "dense") {
+      for (let i = 0; i < N; i++) if ((i * 7 + 3) % 11 < 6) bits[i] = 1;
+      elScale.value = "1024";
+    } else if (name === "full") {
+      bits.fill(1);
+      elScale.value = "1024";
+    }
+    Array.from(elGrid.children).forEach((el, i) => el.classList.toggle("on", !!bits[i]));
+    update();
+  }
+
+  function update() {
+    const scale = Number(elScale.value);
+    elScaleVal.textContent = "×" + scale;
+    let ones = 0, rawRuns = 0;
+    for (let i = 0; i < N; i++) {
+      if (bits[i]) {
+        ones++;
+        if (i === 0 || !bits[i - 1]) rawRuns++;
+      }
+    }
+    const card = ones * scale;
+    const runs = scale === 1 ? rawRuns : Math.min(2048, rawRuns * (ones > 0 && rawRuns > 6 ? Math.min(scale, 90) : 1));
+    const arrBytes = card * 2;
+    const bmBytes = 8192;
+    const runBytes = rawRuns === 0 ? 0 : 2 + runs * 4;
+    const winner =
+      card === 0 ? "array" :
+      runBytes < Math.min(arrBytes, bmBytes) ? "run" :
+      card <= 4096 ? "array" : "bitmap";
+
+    elCard.textContent = `Cardinality n = ${card.toLocaleString()}`;
+    elRuns.textContent = `Runs r = ${rawRuns === 0 ? 0 : runs.toLocaleString()}`;
+
+    const rows = [
+      { id: "array", name: "ArrayContainer", bytes: arrBytes, desc: "2 × n" },
+      { id: "bitmap", name: "BitmapContainer", bytes: bmBytes, desc: "Fixed 8 KB" },
+      { id: "run", name: "RunContainer", bytes: runBytes, desc: "2 + 4 × r" },
+    ];
+    const maxB = Math.max(8192, arrBytes, runBytes, 1);
+    elStats.innerHTML = "";
+    for (const r of rows) {
+      const box = document.createElement("div");
+      box.className = "rb-stat" + (winner === r.id ? " win" : "");
+      const pct = Math.min(100, Math.round((r.bytes / maxB) * 100));
+      box.innerHTML =
+        `<div class="rb-stat-top"><span>${r.name}</span><span class="rb-tag">${winner === r.id ? "Winner" : r.desc}</span></div>` +
+        `<div class="rb-bytes">${r.bytes.toLocaleString()} B</div>` +
+        `<div class="rb-meter"><div style="width:${pct}%"></div></div>`;
+      elStats.appendChild(box);
+    }
+    window.rin?.resize();
+  }
+
+  document.querySelectorAll("[data-preset]").forEach((btn) =>
+    btn.addEventListener("click", () => applyPreset(btn.dataset.preset)),
+  );
+  elScale.addEventListener("input", update);
+  applyPreset("runs");
+</script>
+```
+
 ---
 
 ## 4. Container-to-Container Set Operations
