@@ -24,7 +24,19 @@ export function prepareEntryInserts(
       : entry.cover;
     return db
       .prepare(
-        "INSERT INTO entries (slug, type, status, author_id, cover_image, pinned, listed, published_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
+        `INSERT INTO entries (slug, type, status, author_id, cover_image, pinned, listed, published_at, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(slug) DO UPDATE SET
+           type = excluded.type,
+           status = excluded.status,
+           author_id = excluded.author_id,
+           cover_image = excluded.cover_image,
+           pinned = excluded.pinned,
+           listed = excluded.listed,
+           published_at = excluded.published_at,
+           created_at = excluded.created_at,
+           updated_at = excluded.updated_at
+         RETURNING id`,
       )
       .bind(
         entry.slug,
@@ -139,7 +151,7 @@ export async function buildEntryContentQueue(
       rowWeights: entryTagWeights,
     }),
     ...buildMultiRowInsertStatements(db, {
-      prefix: "INSERT INTO entry_stats (entry_id, pv, hll_data, updated_at)",
+      prefix: "INSERT OR IGNORE INTO entry_stats (entry_id, pv, hll_data, updated_at)",
       rowPlaceholder: "(?, ?, '', ?)",
       rows: entryStatRows,
       defaultRowWeight: 64,

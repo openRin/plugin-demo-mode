@@ -4,25 +4,43 @@ import { hashPassword } from "./crypto.ts";
 import { DEMO_SITE_CONFIG, type DemoFeedSeed } from "./data.ts";
 import { DEFAULT_ENTRY_NOTICE_CONFIG } from "./seed-ecosystem-data.ts";
 
+// Preserve visit/browsing analytics (`analytics_buckets`, `analytics_events`,
+// `analytics_dict`, `analytics_rollups`, `entry_stats`), baseline `entries` IDs,
+// `users`, `sessions`, and diff-managed `site_settings`.
 const RESET_TABLES_IN_ORDER = [
   "entries_fts",
   "comments",
   "entry_tags",
   "entry_translations",
-  "entry_stats",
-  "entries",
   "tags",
   "moments",
   "friends",
   "media_variants",
   "media_assets",
-  "analytics_buckets",
-  "sessions",
   "api_tokens",
   "oauth_accounts",
-  "users",
-  "site_settings",
 ] as const;
+
+export const PRESERVED_SETTING_KEYS: ReadonlySet<string> = new Set([
+  "cache.epoch",
+  "auth.signing_secret",
+  "demo.seed_fingerprint",
+]);
+
+export const ECOSYSTEM_SETTING_KEYS: ReadonlySet<string> = new Set([
+  "reactions.config",
+  "friend_circle.routes",
+  "friend_circle.showcase_channels",
+  "mediaShelf.config",
+  "polls.settings",
+  "downloads.settings",
+  "showcase.home",
+]);
+
+export interface StoredSettingEntry {
+  valueJson: string;
+  isPublic: number;
+}
 
 const MAX_BATCH_STATEMENTS = 40;
 const MAX_BATCH_PAYLOAD_CHARS = 250_000;
@@ -187,17 +205,44 @@ export async function wipeTablesAndSeedAdmin(
   username: string,
   passwordHash: string,
   nowIso: string,
+  options?: { baselineEntrySlugs?: readonly string[]; existingTables?: ReadonlySet<string> },
 ): Promise<number> {
+  const baselineSlugs = options?.baselineEntrySlugs ?? [];
+  const existingTables = options?.existingTables;
+  const extraCleanup: RinD1PreparedStatement[] = [];
+  if (existingTables?.has("entry_revisions")) {
+    extraCleanup.push(db.prepare("DELETE FROM entry_revisions"));
+  }
+  if (existingTables?.has("categories")) {
+    extraCleanup.push(db.prepare("DELETE FROM categories"));
+  }
+  if (baselineSlugs.length > 0) {
+    const placeholders = baselineSlugs.map(() => "?").join(", ");
+    extraCleanup.push(
+      db.prepare(`DELETE FROM entries WHERE slug NOT IN (${placeholders})`).bind(...baselineSlugs),
+    );
+  }
   const resetAndUserBatch = await db.batch<{ id: number }>([
     ...RESET_TABLES_IN_ORDER.map((table) => db.prepare(`DELETE FROM ${table}`)),
+    ...extraCleanup,
+    db.prepare("DELETE FROM users WHERE username != ?").bind(username),
     db
       .prepare(
-        "INSERT INTO users (username, display_name, email, avatar_url, password_hash, role, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'admin', 'active', ?, ?) RETURNING id",
+        `INSERT INTO users (username, display_name, email, avatar_url, password_hash, role, status, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, 'admin', 'active', ?, ?)
+         ON CONFLICT(username) DO UPDATE SET
+           display_name = excluded.display_name,
+           avatar_url = excluded.avatar_url,
+           password_hash = excluded.password_hash,
+           role = 'admin',
+           status = 'active',
+           updated_at = excluded.updated_at
+         RETURNING id`,
       )
       .bind(username, "Rin Demo", null, DEMO_SITE_CONFIG.siteAvatar, passwordHash, nowIso, nowIso),
   ]);
 
-  const authorId = resetAndUserBatch[RESET_TABLES_IN_ORDER.length]?.results?.[0]?.id;
+  const authorId = resetAndUserBatch[resetAndUserBatch.length - 1]?.results?.[0]?.id;
   if (!authorId) {
     throw new Error("Failed to seed demo admin user");
   }
@@ -212,14 +257,42 @@ export interface BuildSettingsAndTagsOptions {
   prebuiltFooterHtml?: string;
   allEntries: readonly DemoFeedSeed[];
   nowIso: string;
+  existingSettings?: ReadonlyMap<string, StoredSettingEntry>;
+  bumpEpoch?: boolean;
+  includeSeedFingerprint?: boolean;
+  includeSigningSecret?: boolean;
+  pruneExtraSettings?: boolean;
 }
 
-export async function buildSettingsAndTagsQueue(
+export async function buildSettingsDiffQueue(
   db: RinD1Database,
-  options: BuildSettingsAndTagsOptions,
-): Promise<{ settingsQueue: QueuedStatement[]; tagQueue: QueuedStatement[] }> {
-  const { env, nextEpoch, signingSecret, seedFingerprint, prebuiltFooterHtml, allEntries, nowIso } =
-    options;
+  options: {
+    env: Record<string, unknown>;
+    nextEpoch?: number;
+    signingSecret?: string;
+    seedFingerprint?: string;
+    prebuiltFooterHtml?: string;
+    nowIso: string;
+    existingSettings?: ReadonlyMap<string, StoredSettingEntry>;
+    bumpEpoch?: boolean;
+    includeSeedFingerprint?: boolean;
+    includeSigningSecret?: boolean;
+    pruneExtraSettings?: boolean;
+  },
+): Promise<{ settingsQueue: QueuedStatement[]; changedKeys: string[] }> {
+  const {
+    env,
+    nextEpoch,
+    signingSecret,
+    seedFingerprint,
+    prebuiltFooterHtml,
+    nowIso,
+    existingSettings,
+    bumpEpoch = nextEpoch !== undefined,
+    includeSeedFingerprint = seedFingerprint !== undefined,
+    includeSigningSecret = signingSecret !== undefined,
+    pruneExtraSettings = true,
+  } = options;
 
   const rawThemeOverride = typeof env.RIN_DEMO_THEME === "string" ? env.RIN_DEMO_THEME.trim() : "";
   const activeThemeId = rawThemeOverride || DEMO_SITE_CONFIG.activeThemeId;
@@ -239,20 +312,77 @@ export async function buildSettingsAndTagsQueue(
     [`theme.settings.${activeThemeId}`, activeThemeSettings, 1],
     ["i18n.config", DEMO_SITE_CONFIG.i18n, 1],
     ["modules.states", defaultModulesState(), 1],
-    ["cache.epoch", nextEpoch, 1],
     ["entryNotice.config", DEFAULT_ENTRY_NOTICE_CONFIG, 1],
-    ["auth.signing_secret", signingSecret, 0],
-    ["demo.seed_fingerprint", seedFingerprint, 0],
   ];
-
-  const serializedSettings: Array<[string, string, number, string]> = [];
-  const settingWeights: number[] = [];
-  for (const [key, value, isPublic] of settingsRows) {
-    const json = JSON.stringify(value);
-    serializedSettings.push([key, json, isPublic, nowIso]);
-    settingWeights.push(key.length + json.length + 64);
+  if (bumpEpoch && nextEpoch !== undefined) {
+    settingsRows.push(["cache.epoch", nextEpoch, 1]);
+  }
+  if (includeSigningSecret && signingSecret !== undefined) {
+    settingsRows.push(["auth.signing_secret", signingSecret, 0]);
+  }
+  if (includeSeedFingerprint && seedFingerprint !== undefined) {
+    settingsRows.push(["demo.seed_fingerprint", seedFingerprint, 0]);
   }
 
+  const allowedKeys = new Set<string>([
+    ...settingsRows.map(([k]) => k),
+    ...PRESERVED_SETTING_KEYS,
+    ...ECOSYSTEM_SETTING_KEYS,
+  ]);
+  const serializedSettings: Array<[string, string, number, string]> = [];
+  const settingWeights: number[] = [];
+  const changedKeys: string[] = [];
+
+  for (const [key, value, isPublic] of settingsRows) {
+    const json = JSON.stringify(value);
+    const prev = existingSettings?.get(key);
+    if (prev && prev.valueJson === json && prev.isPublic === isPublic) {
+      continue;
+    }
+    serializedSettings.push([key, json, isPublic, nowIso]);
+    settingWeights.push(key.length + json.length + 64);
+    changedKeys.push(key);
+  }
+
+  const settingsQueue: QueuedStatement[] = [];
+  if (pruneExtraSettings && existingSettings && existingSettings.size > 0) {
+    let hasExtra = false;
+    for (const key of existingSettings.keys()) {
+      if (!allowedKeys.has(key)) {
+        hasExtra = true;
+        break;
+      }
+    }
+    if (hasExtra) {
+      const keepList = [...allowedKeys];
+      const placeholders = keepList.map(() => "?").join(", ");
+      settingsQueue.push({
+        stmt: db
+          .prepare(`DELETE FROM site_settings WHERE key NOT IN (${placeholders})`)
+          .bind(...keepList),
+        weightChars: 64 + keepList.length * 24,
+      });
+    }
+  }
+
+  settingsQueue.push(
+    ...buildMultiRowInsertStatements(db, {
+      prefix: "INSERT INTO site_settings (key, value_json, is_public, updated_at)",
+      rowPlaceholder: "(?, ?, ?, ?)",
+      suffix:
+        "ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, is_public = excluded.is_public, updated_at = excluded.updated_at",
+      rows: serializedSettings,
+      rowWeights: settingWeights,
+    }),
+  );
+
+  return { settingsQueue, changedKeys };
+}
+
+export function buildTagsQueue(
+  db: RinD1Database,
+  allEntries: readonly DemoFeedSeed[],
+): QueuedStatement[] {
   const uniqueTags = new Map<string, { name: string; createdAt: string }>();
   for (const entry of allEntries) {
     for (const tagName of entry.tags) {
@@ -270,19 +400,20 @@ export async function buildSettingsAndTagsQueue(
     tagWeights.push(tagSlug.length + info.name.length + 64);
   }
 
-  return {
-    settingsQueue: buildMultiRowInsertStatements(db, {
-      prefix: "INSERT INTO site_settings (key, value_json, is_public, updated_at)",
-      rowPlaceholder: "(?, ?, ?, ?)",
-      rows: serializedSettings,
-      rowWeights: settingWeights,
-    }),
-    tagQueue: buildMultiRowInsertStatements(db, {
-      prefix: "INSERT INTO tags (slug, name, created_at)",
-      rowPlaceholder: "(?, ?, ?)",
-      suffix: "ON CONFLICT(slug) DO UPDATE SET name = tags.name RETURNING id, slug",
-      rows: tagRows,
-      rowWeights: tagWeights,
-    }),
-  };
+  return buildMultiRowInsertStatements(db, {
+    prefix: "INSERT INTO tags (slug, name, created_at)",
+    rowPlaceholder: "(?, ?, ?)",
+    suffix: "ON CONFLICT(slug) DO UPDATE SET name = tags.name RETURNING id, slug",
+    rows: tagRows,
+    rowWeights: tagWeights,
+  });
+}
+
+export async function buildSettingsAndTagsQueue(
+  db: RinD1Database,
+  options: BuildSettingsAndTagsOptions,
+): Promise<{ settingsQueue: QueuedStatement[]; tagQueue: QueuedStatement[] }> {
+  const { settingsQueue } = await buildSettingsDiffQueue(db, options);
+  const tagQueue = buildTagsQueue(db, options.allEntries);
+  return { settingsQueue, tagQueue };
 }

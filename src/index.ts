@@ -76,7 +76,21 @@ export function createDemoApiRoutes(options: CreateDemoApiRoutesOptions = {}) {
       markNoCache(c);
       return c.json({ error: { code: "INTERNAL_ERROR", message: "Missing DB binding" } }, 500);
     }
+    const mode = new URL(c.req.url, "http://localhost").searchParams.get("mode");
     const coalesceKey = (env.DB as object | undefined) ?? (db as unknown as object);
+    if (mode === "dirty") {
+      const res = await resetDemoIfDirty(db, env, { coalesceKey });
+      return c.json(
+        {
+          rolledBack: res.reset,
+          skipped: Boolean(res.skipped),
+          ...(res.mode ? { mode: res.mode } : {}),
+          ...(res.scopes ? { scopes: res.scopes } : {}),
+          ...(res.cacheEpoch !== undefined ? { cacheEpoch: res.cacheEpoch } : {}),
+        },
+        200,
+      );
+    }
     const res = await resetDemoDatabase(db, env, undefined, { coalesceKey });
     return c.json({ rolledBack: true, cacheEpoch: res.cacheEpoch }, 200);
   });
