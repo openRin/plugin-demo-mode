@@ -1,4 +1,5 @@
 import type { RinD1Database } from "@openrin/contracts";
+import { D1_SKIP_BOOKMARK_HEADER, skipD1Bookmark } from "@openrin/server/d1-session";
 import {
   type DemoMediaManifestEntry,
   type DemoMediaVariantRecord,
@@ -28,7 +29,7 @@ export interface DemoRouteContext {
 const MAX_MEDIA_BODY_BYTES = 25 * 1024 * 1024; // 25 MiB
 
 export function markNoCache(c: { header(name: string, value: string): void }): void {
-  c.header("X-Rin-Skip-D1-Bookmark", "1");
+  skipD1Bookmark(c);
 }
 
 export function resolveDemoRouteDb(
@@ -191,7 +192,7 @@ export async function handleDemoMediaUpload(
       status: uploadRes.status,
       headers: {
         "Content-Type": uploadRes.headers.get("Content-Type") ?? "application/json",
-        "X-Rin-Skip-D1-Bookmark": "1",
+        [D1_SKIP_BOOKMARK_HEADER]: "1",
       },
     });
   }

@@ -25,7 +25,26 @@ export const PRESERVED_SETTING_KEYS: ReadonlySet<string> = new Set([
   "cache.epoch",
   "auth.signing_secret",
   "demo.seed_fingerprint",
+  "media.refs_indexed",
+  "media.refs_backfilling",
+  "entries.config",
+  "r2.cache",
+  "plugins.configs",
+  "site.head",
+  "site.seo",
+  "ai.config",
+  "storage.config",
+  "webhook.config",
+  "corsOrigins",
+  "db_migrator.job",
 ]);
+
+export const PRESERVED_SETTING_PREFIXES: readonly string[] = ["oauth", "turnstile"];
+
+export function isPreservedSettingKey(key: string): boolean {
+  if (PRESERVED_SETTING_KEYS.has(key)) return true;
+  return PRESERVED_SETTING_PREFIXES.some((prefix) => key.startsWith(prefix));
+}
 
 export const ECOSYSTEM_SETTING_KEYS: ReadonlySet<string> = new Set([
   "reactions.config",
@@ -346,22 +365,23 @@ export async function buildSettingsDiffQueue(
 
   const settingsQueue: QueuedStatement[] = [];
   if (pruneExtraSettings && existingSettings && existingSettings.size > 0) {
-    let hasExtra = false;
+    const extraKeys: string[] = [];
     for (const key of existingSettings.keys()) {
-      if (!allowedKeys.has(key)) {
-        hasExtra = true;
-        break;
+      if (!allowedKeys.has(key) && !isPreservedSettingKey(key)) {
+        extraKeys.push(key);
       }
     }
-    if (hasExtra) {
-      const keepList = [...allowedKeys];
-      const placeholders = keepList.map(() => "?").join(", ");
-      settingsQueue.push({
-        stmt: db
-          .prepare(`DELETE FROM site_settings WHERE key NOT IN (${placeholders})`)
-          .bind(...keepList),
-        weightChars: 64 + keepList.length * 24,
-      });
+    if (extraKeys.length > 0) {
+      for (let i = 0; i < extraKeys.length; i += MAX_D1_BINDS_PER_STATEMENT) {
+        const chunk = extraKeys.slice(i, i + MAX_D1_BINDS_PER_STATEMENT);
+        const placeholders = chunk.map(() => "?").join(", ");
+        settingsQueue.push({
+          stmt: db
+            .prepare(`DELETE FROM site_settings WHERE key IN (${placeholders})`)
+            .bind(...chunk),
+          weightChars: 64 + chunk.length * 24,
+        });
+      }
     }
   }
 
