@@ -22,6 +22,11 @@ import {
   seedDemoIfUninitialized,
   writeMediaManifestEntry,
 } from "../server/seed.ts";
+import {
+  buildSettingsDiffQueue,
+  executeBatchedStatements,
+  type StoredSettingEntry,
+} from "../server/seed-cleanup.ts";
 import { seedComments } from "../server/seed-social.ts";
 
 const SCHEMA_SQL = `
@@ -1659,6 +1664,10 @@ CREATE TABLE showcase_products (id INTEGER PRIMARY KEY AUTOINCREMENT, slug TEXT 
     expect(classifyMutationScope("/api/v1/moments")).toBe("moments");
     expect(classifyMutationScope("/api/v1/friends/apply")).toBe("friends");
     expect(classifyMutationScope("/api/v1/admin/settings")).toBe("settings");
+    expect(classifyMutationScope("/api/v1/admin/themes")).toBe("settings");
+    expect(classifyMutationScope("/api/v1/admin/themes/shiue")).toBe("settings");
+    expect(classifyMutationScope("/v1/admin/themes")).toBe("settings");
+    expect(classifyMutationScope("/api/v1/admin/theme/active")).toBe("settings");
     expect(classifyMutationScope("/api/v1/admin/entry-notice")).toBe("settings");
     expect(classifyMutationScope("/api/v1/admin/mailbox/messages/1")).toBe("mailbox");
     expect(classifyMutationScope("/api/v1/admin/shortlinks")).toBe("shortlinks");
@@ -1670,7 +1679,8 @@ CREATE TABLE showcase_products (id INTEGER PRIMARY KEY AUTOINCREMENT, slug TEXT 
     expect(classifyMutationScope("/api/v1/admin/downloads/1")).toBe("downloads");
     expect(classifyMutationScope("/api/v1/reactions/toggle")).toBe("reactions");
     expect(classifyMutationScope("/api/v1/admin/showcase/products")).toBe("showcase");
-    expect(classifyMutationScope("/api/v1/some-future-plugin")).toBe("full");
+    expect(classifyMutationScope("/api/v1/some-future-plugin")).toBeNull();
+    expect(classifyMutationScope("/api/v1/plugins/unknown-plugin/action")).toBeNull();
 
     // Middleware performs 0 D1 writes for non-dirty endpoints
     const sqlite = new Database(":memory:");
@@ -1882,5 +1892,100 @@ CREATE TABLE entry_embeds (entry_id INTEGER NOT NULL, embed_type TEXT NOT NULL, 
         .query("SELECT download_count FROM download_resources WHERE slug = 'rin-starter-kit'")
         .get(),
     ).toEqual({ download_count: 7777 });
+  });
+
+  test("buildSettingsDiffQueue preserves system/external site_settings keys and oauth*/turnstile* prefixes while pruning stray keys", async () => {
+    const sqlite = new Database(":memory:");
+    sqlite.exec(SCHEMA_SQL);
+    const db = createMockD1(sqlite);
+
+    const preservedEntries: Array<[string, string, number]> = [
+      ["media.refs_indexed", "true", 0],
+      ["media.refs_backfilling", "false", 0],
+      ["entries.config", '{"maxLength":100000}', 0],
+      ["r2.cache", '{"enabled":true}', 0],
+      ["plugins.configs", '{"demo-mode":{}}', 0],
+      ["site.head", '"<meta name=\\"x\\" content=\\"1\\">"', 1],
+      ["site.seo", '{"robots":"index,follow"}', 1],
+      ["ai.config", '{"provider":"openai"}', 0],
+      ["oauth.providers", '[{"id":"github"}]', 0],
+      ["oauth_oidc.config", '{"issuer":"https://idp.example"}', 0],
+      ["turnstile.config", '{"enabled":true}', 0],
+      ["turnstile_secret", '"ts-secret"', 0],
+      ["storage.config", '{"backend":"r2"}', 0],
+      ["webhook.config", '{"url":"https://hook.example"}', 0],
+      ["corsOrigins", '["https://demo.openrin.org"]', 0],
+      ["db_migrator.job", '{"status":"idle"}', 0],
+      ["cache.epoch", "5", 1],
+      ["auth.signing_secret", '"super-secret-value"', 0],
+      ["demo.seed_fingerprint", '"fp-123"', 0],
+    ];
+    const strayKeys = ["visitor.tampered", "random.junk_setting"];
+
+    const insert = sqlite.prepare(
+      "INSERT INTO site_settings (key, value_json, is_public, updated_at) VALUES (?, ?, ?, '2026-12-24T00:00:00Z')",
+    );
+    const existingSettings = new Map<string, StoredSettingEntry>();
+    for (const [k, v, pub] of preservedEntries) {
+      insert.run(k, v, pub);
+      existingSettings.set(k, { valueJson: v, isPublic: pub });
+    }
+    for (const k of strayKeys) {
+      insert.run(k, '"junk"', 0);
+      existingSettings.set(k, { valueJson: '"junk"', isPublic: 0 });
+    }
+
+    const { settingsQueue } = await buildSettingsDiffQueue(db, {
+      env: {},
+      nextEpoch: 6,
+      nowIso: "2026-12-24T01:00:00Z",
+      existingSettings,
+      bumpEpoch: true,
+      includeSeedFingerprint: false,
+      includeSigningSecret: false,
+      pruneExtraSettings: true,
+    });
+    await executeBatchedStatements(db, settingsQueue);
+
+    const remainingKeys = new Set(
+      (sqlite.query("SELECT key FROM site_settings").all() as Array<{ key: string }>).map(
+        (r) => r.key,
+      ),
+    );
+    for (const [k] of preservedEntries) {
+      expect(remainingKeys.has(k), `expected preserved key ${k} to survive`).toBe(true);
+    }
+    for (const k of strayKeys) {
+      expect(remainingKeys.has(k), `expected stray key ${k} to be pruned`).toBe(false);
+    }
+  });
+
+  test("middleware marks /v1/admin/themes as settings (not full) and skips dirty marking for unknown non-core routes", async () => {
+    const sqlite = new Database(":memory:");
+    sqlite.exec(SCHEMA_SQL);
+    const db = createMockD1(sqlite);
+    const { Router } = await import("@openrin/contracts");
+    const app = new Router();
+    app.use("*", demoApiMiddleware);
+    app.patch("/api/v1/admin/themes", (c) => c.json({ ok: true }));
+    app.post("/api/v1/plugins/unknown-future-plugin/ping", (c) => c.json({ ok: true }));
+
+    const themeRes = await app.request("/api/v1/admin/themes", { method: "PATCH" }, { DB: db });
+    expect(themeRes.status).toBe(200);
+    const afterTheme = sqlite
+      .query("SELECT value_json FROM plugin_kv WHERE plugin_id = 'demo-mode' AND key = ?")
+      .get(DEMO_DIRTY_SCOPES_KEY) as { value_json: string } | null;
+    expect(afterTheme).not.toBeNull();
+    expect(JSON.parse(afterTheme!.value_json)).toEqual({ settings: 1 });
+
+    clearDemoDirtyCache(db);
+    db.resetMetrics();
+    const unknownRes = await app.request(
+      "/api/v1/plugins/unknown-future-plugin/ping",
+      { method: "POST" },
+      { DB: db },
+    );
+    expect(unknownRes.status).toBe(200);
+    expect(db.statements).toHaveLength(0);
   });
 });

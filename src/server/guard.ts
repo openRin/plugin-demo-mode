@@ -1,4 +1,5 @@
 import type { MiddlewareHandler } from "@openrin/contracts";
+import { skipD1Bookmark } from "@openrin/server/d1-session";
 import { type DemoRouteContext, resolveDemoRouteDb } from "./media-upload.ts";
 import { type DemoDirtyScope, markDemoDirty } from "./seed.ts";
 
@@ -24,7 +25,10 @@ const SCOPE_RULES: ReadonlyArray<{ pattern: RegExp; scope: DemoDirtyScope }> = [
   { pattern: /^(?:\/api)?\/v1\/(?:admin\/)?comments(?:\/|$)/, scope: "comments" },
   { pattern: /^(?:\/api)?\/v1\/moments(?:\/|$)/, scope: "moments" },
   { pattern: /^(?:\/api)?\/v1\/(?:admin\/)?friends(?:\/|$)/, scope: "friends" },
-  { pattern: /^(?:\/api)?\/v1\/admin\/(?:settings|entry-notice)(?:\/|$)/, scope: "settings" },
+  {
+    pattern: /^(?:\/api)?\/v1\/admin\/(?:settings|themes?|entry-notice)(?:\/|$)/,
+    scope: "settings",
+  },
   { pattern: /^(?:\/api)?\/v1\/admin\/mailbox(?:\/|$)/, scope: "mailbox" },
   { pattern: /^(?:\/api)?\/v1\/admin\/shortlinks(?:\/|$)/, scope: "shortlinks" },
   { pattern: /^(?:\/api)?\/v1\/admin\/friend-circle(?:\/|$)/, scope: "friend-circle" },
@@ -42,7 +46,7 @@ export function classifyMutationScope(pathname: string): DemoDirtyScope | null {
   for (const rule of SCOPE_RULES) {
     if (rule.pattern.test(pathname)) return rule.scope;
   }
-  return "full";
+  return null;
 }
 
 const SETTINGS_WRITE_RE = /^(?:\/api)?\/v1\/admin\/settings$/;
@@ -93,7 +97,7 @@ function normalizePathname(rawPathname: string): string | null {
 
 function markNoCacheScope(c: Parameters<MiddlewareHandler>[0]): void {
   if (typeof c.header === "function") {
-    c.header("X-Rin-Skip-D1-Bookmark", "1");
+    skipD1Bookmark(c);
   }
 }
 
