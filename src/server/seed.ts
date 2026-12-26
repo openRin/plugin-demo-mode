@@ -19,6 +19,7 @@ import {
   computeSeedFingerprint,
   DEMO_PLUGIN_ID,
   isMissingBlurhashColumnError,
+  isMissingSchemaError,
   MEDIA_MANIFEST_KEY,
   parseMediaManifestJson,
   prepareMediaAssetInserts,
@@ -194,7 +195,10 @@ async function readInitialStateForReset(db: RinD1Database): Promise<InitialReset
       (res[2]?.results ?? []).map((r) => String(r.name ?? "")).filter(Boolean),
     );
     return { prevEpoch, mediaManifest, existingTables, existingSettings };
-  } catch {
+  } catch (err) {
+    if (!isMissingSchemaError(err)) {
+      throw err;
+    }
     return {
       prevEpoch: 0,
       mediaManifest: await readMediaManifest(db),
@@ -667,11 +671,6 @@ export async function resetDemoIfDirty(
 }
 
 const seedInFlight = new WeakMap<object, Promise<{ seeded: boolean; cacheEpoch?: number }>>();
-
-function isMissingSchemaError(err: unknown): boolean {
-  const msg = err instanceof Error ? err.message : String(err);
-  return /no such (?:table|column)/i.test(msg);
-}
 
 async function runSeedDemoIfUninitialized(
   db: RinD1Database,

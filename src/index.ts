@@ -1,5 +1,6 @@
 import { Router } from "@openrin/contracts";
 import type { ServerPluginDefinition } from "@openrin/plugin-kernel/server";
+import { isD1ReadOnlyOrQuotaError as isSdkD1ReadOnlyOrQuotaError } from "@openrin/server/errors";
 import { rateLimit } from "@openrin/server/rate-limit";
 import { getDemoCredentials } from "./server/config.ts";
 import { getDemoSeedArchive } from "./server/data.ts";
@@ -19,6 +20,16 @@ import {
 } from "./server/seed.ts";
 
 export type { DemoInternalFetch };
+
+export function isD1ReadOnlyOrQuotaError(err: unknown): boolean {
+  let current: unknown = err;
+  for (let depth = 0; depth <= 5 && current != null; depth++) {
+    if (isSdkD1ReadOnlyOrQuotaError(current)) return true;
+    if (typeof current !== "object" || !("cause" in current)) break;
+    current = (current as { cause?: unknown }).cause;
+  }
+  return false;
+}
 
 export interface CreateDemoApiRoutesOptions {
   getInternalFetch?: () => DemoInternalFetch | null;
@@ -133,7 +144,18 @@ const plugin: ServerPluginDefinition = {
     ctx.onDispose(
       cron.register("demo-mode:reset", async ({ db, env }) => {
         const coalesceKey = (env.DB as object | undefined) ?? (db as unknown as object);
-        await resetDemoIfDirty(db, env, { coalesceKey });
+        try {
+          await resetDemoIfDirty(db, env, { coalesceKey });
+        } catch (err) {
+          if (isD1ReadOnlyOrQuotaError(err)) {
+            console.warn(
+              "[demo-mode] Skipping scheduled reset due to D1 read-only or quota error:",
+              err,
+            );
+            return;
+          }
+          throw err;
+        }
       }),
     );
   },

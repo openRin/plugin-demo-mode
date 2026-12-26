@@ -1,4 +1,5 @@
-import { confirmDialog, RinButton, RinCard, RinColumn, RinRow, toast } from "@openrin/ui";
+import { AdminSectionCard } from "@openrin/admin-ui";
+import { confirmDialog, RinButton, toast } from "@openrin/ui";
 import { Info, RotateCcw } from "lucide-vue-next";
 import { defineComponent, h, ref } from "vue";
 import { type DemoInfoPayload, getDemoCopy } from "./admin-i18n.ts";
@@ -75,78 +76,29 @@ export function createDemoSettingsSection(locale: { readonly value: string }) {
       return () => {
         const copy = getDemoCopy(locale.value);
         return h(
-          RinCard,
-          { variant: "elevated", padding: "md" },
+          AdminSectionCard,
           {
-            default: () =>
+            title: copy.settingsTitle,
+            description: copy.settingsDesc,
+            gap: 3,
+          },
+          {
+            icon: () => h(Info, { size: 15 }),
+            actions: () =>
               h(
-                RinColumn,
-                { gap: 3 },
+                RinButton,
+                {
+                  type: "button",
+                  variant: "danger",
+                  size: "sm",
+                  loading: rollingBack.value,
+                  disabled: rollingBack.value,
+                  onClick: handleForceRollback,
+                },
                 {
                   default: () => [
-                    h(
-                      RinRow,
-                      { align: "center", justify: "between", gap: 3, wrap: true },
-                      {
-                        default: () => [
-                          h(
-                            RinRow,
-                            { align: "center", gap: 2, wrap: true },
-                            {
-                              default: () => [
-                                h(Info, { size: 15 }),
-                                h(
-                                  "h2",
-                                  {
-                                    class: "rin-text",
-                                    "data-size": "sm",
-                                    "data-weight": "semibold",
-                                  },
-                                  copy.settingsTitle,
-                                ),
-                              ],
-                            },
-                          ),
-                          h(
-                            RinRow,
-                            { align: "center", gap: 2, wrap: true },
-                            {
-                              default: () => [
-                                h(
-                                  RinButton,
-                                  {
-                                    type: "button",
-                                    variant: "danger",
-                                    size: "sm",
-                                    loading: rollingBack.value,
-                                    disabled: rollingBack.value,
-                                    onClick: handleForceRollback,
-                                  },
-                                  {
-                                    default: () => [
-                                      rollingBack.value ? null : h(RotateCcw, { size: 14 }),
-                                      h(
-                                        "span",
-                                        rollingBack.value ? copy.rollingBack : copy.rollbackBtn,
-                                      ),
-                                    ],
-                                  },
-                                ),
-                              ],
-                            },
-                          ),
-                        ],
-                      },
-                    ),
-                    h(
-                      "p",
-                      {
-                        class: "rin-text admin-section-desc",
-                        "data-size": "xs",
-                        "data-tone": "muted",
-                      },
-                      copy.settingsDesc,
-                    ),
+                    rollingBack.value ? null : h(RotateCcw, { size: 14 }),
+                    h("span", rollingBack.value ? copy.rollingBack : copy.rollbackBtn),
                   ],
                 },
               ),
