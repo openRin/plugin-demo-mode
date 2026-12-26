@@ -19,6 +19,11 @@ export function parseMediaManifestJson(
   }
 }
 
+export function isMissingSchemaError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  return /no such (?:table|column)/i.test(msg);
+}
+
 export async function readMediaManifest(
   db: RinD1Database,
 ): Promise<Record<string, DemoMediaManifestEntry>> {
@@ -28,7 +33,11 @@ export async function readMediaManifest(
       .bind(DEMO_PLUGIN_ID, MEDIA_MANIFEST_KEY)
       .first<{ value_json?: string }>();
     return parseMediaManifestJson(row?.value_json);
-  } catch {
+  } catch (err) {
+    if (isMissingSchemaError(err)) {
+      return {};
+    }
+    console.warn("[demo-mode] Failed to read media manifest:", err);
     return {};
   }
 }

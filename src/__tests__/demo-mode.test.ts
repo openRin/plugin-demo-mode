@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { RinD1Database, RinD1PreparedStatement } from "@openrin/contracts";
 import { RENDER_VERSION } from "@openrin/markdown/edge";
-import plugin, { createDemoApiRoutes } from "../index.ts";
+import plugin, { createDemoApiRoutes, isD1ReadOnlyOrQuotaError } from "../index.ts";
 import {
   type DemoMediaManifestEntry,
   getDemoSeedArchive,
@@ -17,6 +17,7 @@ import {
   DEMO_DIRTY_KEY,
   DEMO_DIRTY_SCOPES_KEY,
   markDemoDirty,
+  readMediaManifest,
   resetDemoDatabase,
   resetDemoIfDirty,
   seedDemoIfUninitialized,
@@ -1330,6 +1331,8 @@ CREATE TABLE showcase_products (id INTEGER PRIMARY KEY AUTOINCREMENT, slug TEXT 
     );
     expect(settingsSrc).not.toContain("RinBadge");
     expect(settingsSrc).not.toContain("copy.badge");
+    expect(settingsSrc).toContain("AdminSectionCard");
+    expect(settingsSrc).not.toContain("RinCard");
 
     const adminSrc = readFileSync(join(import.meta.dir, "../admin.ts"), "utf8");
     expect(adminSrc).toContain("isSettingsRoute");
@@ -1679,6 +1682,11 @@ CREATE TABLE showcase_products (id INTEGER PRIMARY KEY AUTOINCREMENT, slug TEXT 
     expect(classifyMutationScope("/api/v1/admin/downloads/1")).toBe("downloads");
     expect(classifyMutationScope("/api/v1/reactions/toggle")).toBe("reactions");
     expect(classifyMutationScope("/api/v1/admin/showcase/products")).toBe("showcase");
+    expect(classifyMutationScope("/api/v1/admin/custom-fields")).toBe("settings");
+    expect(classifyMutationScope("/api/v1/admin/custom-fields/definitions/1")).toBe("settings");
+    expect(classifyMutationScope("/api/v1/admin/comment-meta")).toBe("settings");
+    expect(classifyMutationScope("/v1/admin/comment-meta/fields")).toBe("settings");
+    expect(classifyMutationScope("/api/v1/admin/future-plugin/config")).toBe("settings");
     expect(classifyMutationScope("/api/v1/some-future-plugin")).toBeNull();
     expect(classifyMutationScope("/api/v1/plugins/unknown-plugin/action")).toBeNull();
 
@@ -1987,5 +1995,174 @@ CREATE TABLE entry_embeds (entry_id INTEGER NOT NULL, embed_type TEXT NOT NULL, 
     );
     expect(unknownRes.status).toBe(200);
     expect(db.statements).toHaveLength(0);
+  });
+
+  test("middleware marks /v1/admin/custom-fields and /v1/admin/comment-meta as settings dirty scope", async () => {
+    const sqlite = new Database(":memory:");
+    sqlite.exec(SCHEMA_SQL);
+    const db = createMockD1(sqlite);
+    const { Router } = await import("@openrin/contracts");
+    const app = new Router();
+    app.use("*", demoApiMiddleware);
+    app.post("/api/v1/admin/custom-fields/definitions", (c) => c.json({ ok: true }, 201));
+    app.put("/api/v1/admin/comment-meta/config", (c) => c.json({ ok: true }));
+
+    for (const [path, method, expectedStatus] of [
+      ["/api/v1/admin/custom-fields/definitions", "POST", 201],
+      ["/api/v1/admin/comment-meta/config", "PUT", 200],
+    ] as const) {
+      sqlite.exec("DELETE FROM plugin_kv");
+      clearDemoDirtyCache(db);
+      const res = await app.request(path, { method }, { DB: db });
+      expect(res.status).toBe(expectedStatus);
+      const row = sqlite
+        .query("SELECT value_json FROM plugin_kv WHERE plugin_id = 'demo-mode' AND key = ?")
+        .get(DEMO_DIRTY_SCOPES_KEY) as { value_json: string } | null;
+      expect(row).not.toBeNull();
+      expect(JSON.parse(row!.value_json)).toEqual({ settings: 1 });
+    }
+  });
+
+  test("demo-mode:reset cron catches D1 quota and read-only errors across cause chain up to depth 5", async () => {
+    const quotaErr = new Error("D1_ERROR: daily row write limit exceeded");
+    const nestedAt5 = new Error("l5", {
+      cause: new Error("l4", {
+        cause: new Error("l3", {
+          cause: new Error("l2", {
+            cause: new Error("l1", { cause: quotaErr }),
+          }),
+        }),
+      }),
+    });
+    const nestedAt6 = new Error("l6", { cause: nestedAt5 });
+
+    expect(isD1ReadOnlyOrQuotaError(quotaErr)).toBe(true);
+    expect(isD1ReadOnlyOrQuotaError(new Error("SQLITE_READONLY: readonly database"))).toBe(true);
+    expect(isD1ReadOnlyOrQuotaError(nestedAt5)).toBe(true);
+    expect(isD1ReadOnlyOrQuotaError(nestedAt6)).toBe(false);
+    expect(isD1ReadOnlyOrQuotaError(new Error("syntax error"))).toBe(false);
+
+    let cronHandler:
+      | ((args: { db: RinD1Database; env: Record<string, unknown> }) => Promise<void>)
+      | undefined;
+    const fakeRouter = {
+      route: () => () => {},
+      use: () => () => {},
+    };
+    const fakeCron = {
+      register: (
+        name: string,
+        fn: (args: { db: RinD1Database; env: Record<string, unknown> }) => Promise<void>,
+      ) => {
+        if (name === "demo-mode:reset") cronHandler = fn;
+        return () => {};
+      },
+    };
+    plugin.apply(
+      {
+        require: (name: string) => (name === "router" ? fakeRouter : fakeCron),
+        inject: () => {},
+        onDispose: () => {},
+      } as never,
+      {} as never,
+    );
+    expect(cronHandler).toBeDefined();
+
+    const makeFailingDb = (err: Error): RinD1Database => ({
+      prepare: () => ({
+        bind() {
+          return this;
+        },
+        async first() {
+          throw err;
+        },
+        async all() {
+          throw err;
+        },
+        async run() {
+          throw err;
+        },
+      }),
+      async batch() {
+        throw err;
+      },
+    });
+
+    const origWarn = console.warn;
+    const warnings: unknown[][] = [];
+    console.warn = (...args: unknown[]) => {
+      warnings.push(args);
+    };
+    try {
+      await expect(
+        cronHandler!({ db: makeFailingDb(nestedAt5), env: {} }),
+      ).resolves.toBeUndefined();
+      expect(warnings.length).toBe(1);
+      await expect(
+        cronHandler!({ db: makeFailingDb(new Error("D1_ERROR: unrelated failure")), env: {} }),
+      ).rejects.toThrow("unrelated failure");
+    } finally {
+      console.warn = origWarn;
+    }
+  });
+
+  test("readInitialStateForReset rethrows non-schema errors and readMediaManifest logs unexpected failures", async () => {
+    const quotaError = new Error("D1_ERROR: exceeded free tier quota");
+    const quotaDb: RinD1Database = {
+      prepare: () => ({
+        bind() {
+          return this;
+        },
+        async first() {
+          throw quotaError;
+        },
+        async all() {
+          throw quotaError;
+        },
+        async run() {
+          throw quotaError;
+        },
+      }),
+      async batch() {
+        throw quotaError;
+      },
+    };
+
+    await expect(resetDemoDatabase(quotaDb, {})).rejects.toThrow("exceeded free tier quota");
+
+    const origWarn = console.warn;
+    const warnings: unknown[][] = [];
+    console.warn = (...args: unknown[]) => {
+      warnings.push(args);
+    };
+    try {
+      expect(await readMediaManifest(quotaDb)).toEqual({});
+      expect(warnings.length).toBe(1);
+
+      warnings.length = 0;
+      const missingTableDb: RinD1Database = {
+        prepare: () => ({
+          bind() {
+            return this;
+          },
+          async first() {
+            throw new Error("no such table: plugin_kv");
+          },
+          async all() {
+            throw new Error("no such table: plugin_kv");
+          },
+          async run() {
+            throw new Error("no such table: plugin_kv");
+          },
+        }),
+        async batch() {
+          throw new Error("no such table: plugin_kv");
+        },
+      };
+      expect(await readMediaManifest(missingTableDb)).toEqual({});
+      expect(warnings.length).toBe(0);
+    } finally {
+      console.warn = origWarn;
+    }
   });
 });

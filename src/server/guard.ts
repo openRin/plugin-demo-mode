@@ -41,11 +41,14 @@ const SCOPE_RULES: ReadonlyArray<{ pattern: RegExp; scope: DemoDirtyScope }> = [
   { pattern: /^(?:\/api)?\/v1\/admin\/showcase(?:\/|$)/, scope: "showcase" },
 ];
 
+const ADMIN_MUTATION_FALLBACK_RE = /^(?:\/api)?\/v1\/admin(?:\/|$)/;
+
 export function classifyMutationScope(pathname: string): DemoDirtyScope | null {
   if (NON_DIRTY_MUTATION_RE.test(pathname)) return null;
   for (const rule of SCOPE_RULES) {
     if (rule.pattern.test(pathname)) return rule.scope;
   }
+  if (ADMIN_MUTATION_FALLBACK_RE.test(pathname)) return "settings";
   return null;
 }
 
