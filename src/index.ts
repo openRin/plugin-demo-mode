@@ -1,5 +1,6 @@
 import { Router } from "@openrin/contracts";
 import type { ServerPluginDefinition } from "@openrin/plugin-kernel/server";
+import { skipD1Bookmark } from "@openrin/server/d1-session";
 import { isD1ReadOnlyOrQuotaError as isSdkD1ReadOnlyOrQuotaError } from "@openrin/server/errors";
 import { rateLimit } from "@openrin/server/rate-limit";
 import { getDemoCredentials } from "./server/config.ts";
@@ -29,6 +30,25 @@ export function isD1ReadOnlyOrQuotaError(err: unknown): boolean {
     current = (current as { cause?: unknown }).cause;
   }
   return false;
+}
+
+function d1QuotaUnavailableResponse(c: {
+  header(name: string, value: string): void;
+  json(data: unknown, status?: number): Response;
+}): Response {
+  skipD1Bookmark(c);
+  c.header("X-Rin-Degraded", "d1-write-quota");
+  c.header("Cache-Control", "no-store");
+  return c.json(
+    {
+      error: {
+        code: "SERVICE_UNAVAILABLE",
+        message: "Database write quota exceeded or database is temporarily read-only",
+        messageKey: "common.d1QuotaExceeded",
+      },
+    },
+    503,
+  );
 }
 
 export interface CreateDemoApiRoutesOptions {
@@ -71,7 +91,15 @@ export function createDemoApiRoutes(options: CreateDemoApiRoutesOptions = {}) {
       return c.json({ error: { code: "INTERNAL_ERROR", message: "Missing DB binding" } }, 500);
     }
     const coalesceKey = (env.DB as object | undefined) ?? (db as unknown as object);
-    const res = await seedDemoIfUninitialized(db, env, { coalesceKey });
+    let res: Awaited<ReturnType<typeof seedDemoIfUninitialized>>;
+    try {
+      res = await seedDemoIfUninitialized(db, env, { coalesceKey });
+    } catch (err) {
+      if (isD1ReadOnlyOrQuotaError(err)) {
+        return d1QuotaUnavailableResponse(c);
+      }
+      throw err;
+    }
     if (!res.seeded) {
       markNoCache(c);
     }
@@ -89,21 +117,28 @@ export function createDemoApiRoutes(options: CreateDemoApiRoutesOptions = {}) {
     }
     const mode = new URL(c.req.url, "http://localhost").searchParams.get("mode");
     const coalesceKey = (env.DB as object | undefined) ?? (db as unknown as object);
-    if (mode === "dirty") {
-      const res = await resetDemoIfDirty(db, env, { coalesceKey });
-      return c.json(
-        {
-          rolledBack: res.reset,
-          skipped: Boolean(res.skipped),
-          ...(res.mode ? { mode: res.mode } : {}),
-          ...(res.scopes ? { scopes: res.scopes } : {}),
-          ...(res.cacheEpoch !== undefined ? { cacheEpoch: res.cacheEpoch } : {}),
-        },
-        200,
-      );
+    try {
+      if (mode === "dirty") {
+        const res = await resetDemoIfDirty(db, env, { coalesceKey });
+        return c.json(
+          {
+            rolledBack: res.reset,
+            skipped: Boolean(res.skipped),
+            ...(res.mode ? { mode: res.mode } : {}),
+            ...(res.scopes ? { scopes: res.scopes } : {}),
+            ...(res.cacheEpoch !== undefined ? { cacheEpoch: res.cacheEpoch } : {}),
+          },
+          200,
+        );
+      }
+      const res = await resetDemoDatabase(db, env, undefined, { coalesceKey });
+      return c.json({ rolledBack: true, cacheEpoch: res.cacheEpoch }, 200);
+    } catch (err) {
+      if (isD1ReadOnlyOrQuotaError(err)) {
+        return d1QuotaUnavailableResponse(c);
+      }
+      throw err;
     }
-    const res = await resetDemoDatabase(db, env, undefined, { coalesceKey });
-    return c.json({ rolledBack: true, cacheEpoch: res.cacheEpoch }, 200);
   });
 
   app.post("/media", (c) => handleDemoMediaUpload(c, options.getInternalFetch));
