@@ -2165,4 +2165,111 @@ CREATE TABLE entry_embeds (entry_id INTEGER NOT NULL, embed_type TEXT NOT NULL, 
       console.warn = origWarn;
     }
   });
+
+  test("POST /seed and POST /rollback return 503 degraded headers on D1 quota/read-only errors and propagate other errors", async () => {
+    const { Router } = await import("@openrin/contracts");
+    const makeApp = () => {
+      const app = new Router();
+      app.use("*", async (c, next) => {
+        const role = c.req.header("x-test-role");
+        if (role) {
+          (c as unknown as { set: (k: string, v: unknown) => void }).set("user", { id: 1, role });
+        }
+        await next();
+      });
+      app.onError((err, c) => c.json({ error: { code: "BOOM", message: err.message } }, 500));
+      app.route("/", createDemoApiRoutes());
+      return app;
+    };
+
+    const makeFailingDb = (err: Error): RinD1Database => ({
+      prepare: () => ({
+        bind() {
+          return this;
+        },
+        async first() {
+          throw err;
+        },
+        async all() {
+          throw err;
+        },
+        async run() {
+          throw err;
+        },
+      }),
+      async batch() {
+        throw err;
+      },
+    });
+
+    const app = makeApp();
+    const quotaErr = new Error("D1_ERROR: daily row write limit exceeded");
+    const wrappedReadOnlyErr = new Error("batch failed", {
+      cause: new Error("SQLITE_READONLY: readonly database"),
+    });
+    const otherErr = new Error("D1_ERROR: unrelated failure");
+
+    // POST /seed — quota error -> 503 + degraded headers
+    const seedQuotaRes = await app.request(
+      "/seed",
+      { method: "POST" },
+      { DB: makeFailingDb(quotaErr) },
+    );
+    expect(seedQuotaRes.status).toBe(503);
+    expect(seedQuotaRes.headers.get("X-Rin-Degraded")).toBe("d1-write-quota");
+    expect(seedQuotaRes.headers.get("Cache-Control")).toBe("no-store");
+    expect(seedQuotaRes.headers.get("X-Rin-Skip-D1-Bookmark")).toBe("1");
+    expect(await seedQuotaRes.json()).toMatchObject({
+      error: { code: "SERVICE_UNAVAILABLE", messageKey: "common.d1QuotaExceeded" },
+    });
+
+    // POST /seed — non-quota error propagates to onError -> 500
+    const seedOtherRes = await app.request(
+      "/seed",
+      { method: "POST" },
+      { DB: makeFailingDb(otherErr) },
+    );
+    expect(seedOtherRes.status).toBe(500);
+    expect(seedOtherRes.headers.get("X-Rin-Degraded")).toBeNull();
+    expect(await seedOtherRes.json()).toMatchObject({
+      error: { code: "BOOM", message: "D1_ERROR: unrelated failure" },
+    });
+
+    // POST /rollback — read-only wrapped cause error -> 503 + degraded headers
+    const rollbackReadOnlyRes = await app.request(
+      "/rollback",
+      { method: "POST", headers: { "x-test-role": "admin" } },
+      { DB: makeFailingDb(wrappedReadOnlyErr) },
+    );
+    expect(rollbackReadOnlyRes.status).toBe(503);
+    expect(rollbackReadOnlyRes.headers.get("X-Rin-Degraded")).toBe("d1-write-quota");
+    expect(rollbackReadOnlyRes.headers.get("Cache-Control")).toBe("no-store");
+    expect(rollbackReadOnlyRes.headers.get("X-Rin-Skip-D1-Bookmark")).toBe("1");
+    expect(await rollbackReadOnlyRes.json()).toMatchObject({
+      error: { code: "SERVICE_UNAVAILABLE", messageKey: "common.d1QuotaExceeded" },
+    });
+
+    // POST /rollback?mode=dirty — quota error -> 503 + degraded headers
+    const rollbackDirtyQuotaRes = await app.request(
+      "/rollback?mode=dirty",
+      { method: "POST", headers: { "x-test-role": "admin" } },
+      { DB: makeFailingDb(quotaErr) },
+    );
+    expect(rollbackDirtyQuotaRes.status).toBe(503);
+    expect(rollbackDirtyQuotaRes.headers.get("X-Rin-Degraded")).toBe("d1-write-quota");
+    expect(rollbackDirtyQuotaRes.headers.get("Cache-Control")).toBe("no-store");
+    expect(rollbackDirtyQuotaRes.headers.get("X-Rin-Skip-D1-Bookmark")).toBe("1");
+
+    // POST /rollback — non-quota error propagates to onError -> 500
+    const rollbackOtherRes = await app.request(
+      "/rollback",
+      { method: "POST", headers: { "x-test-role": "admin" } },
+      { DB: makeFailingDb(otherErr) },
+    );
+    expect(rollbackOtherRes.status).toBe(500);
+    expect(rollbackOtherRes.headers.get("X-Rin-Degraded")).toBeNull();
+    expect(await rollbackOtherRes.json()).toMatchObject({
+      error: { code: "BOOM", message: "D1_ERROR: unrelated failure" },
+    });
+  });
 });
